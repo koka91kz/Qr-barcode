@@ -1,0 +1,7 @@
+{
+  "name": "QR Guard & Threat Scanner",
+  "description": "Сканер зарубежных товаров (США, Китай, Россия и др.), учёт движения (приход, склад, отдал) с экспортом в универсальный Excel для телефона и ПК.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+

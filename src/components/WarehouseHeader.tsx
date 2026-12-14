@@ -1,0 +1,103 @@
+import React from 'react';
+import {
+  FileSpreadsheet,
+  QrCode,
+  Package,
+  Sparkles,
+  History,
+  Download,
+  Barcode
+} from 'lucide-react';
+
+interface WarehouseHeaderProps {
+  activeTab: 'scanner' | 'inventory' | 'generator' | 'logs';
+  setActiveTab: (tab: 'scanner' | 'inventory' | 'generator' | 'logs') => void;
+  onDownloadExcel: () => void;
+  totalItemsCount: number;
+}
+
+export const WarehouseHeader: React.FC<WarehouseHeaderProps> = ({
+  activeTab,
+  setActiveTab,
+  onDownloadExcel,
+  totalItemsCount,
+}) => {
+  return (
+    <header className="flex items-center justify-between gap-8 px-6 py-4 border-b border-slate-800 bg-slate-950/85 backdrop-blur-md sticky top-0 z-40">
+      {/* Zone 1: Single text element wordmark */}
+      <div className="flex items-center gap-2.5 shrink-0">
+        <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+          <Barcode className="w-4 h-4" />
+        </div>
+        <button
+          onClick={() => setActiveTab('scanner')}
+          className="text-lg font-bold tracking-tight text-white hover:text-emerald-400 transition-colors whitespace-nowrap shrink-0 text-left cursor-pointer"
+        >
+          КаргоСклад
+        </button>
+      </div>
+
+      {/* Zone 2: Concise single-line nav links */}
+      <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+        <button
+          onClick={() => setActiveTab('scanner')}
+          className={`flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'scanner'
+              ? 'text-emerald-400 font-semibold'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <QrCode className="w-4 h-4" />
+          <span>Сканер грузов (Камера)</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('inventory')}
+          className={`flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'inventory'
+              ? 'text-emerald-400 font-semibold'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Package className="w-4 h-4" />
+          <span>Складской Реестр ({totalItemsCount})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('generator')}
+          className={`flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'generator'
+              ? 'text-emerald-400 font-semibold'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Sparkles className="w-4 h-4" />
+          <span>Печать Штрих-кодов</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('logs')}
+          className={`flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'logs'
+              ? 'text-emerald-400 font-semibold'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <History className="w-4 h-4" />
+          <span>История операций</span>
+        </button>
+      </nav>
+
+      {/* Zone 3: 1 primary action */}
+      <div className="flex items-center gap-3 shrink-0">
+        <button
+          onClick={onDownloadExcel}
+          className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-xl transition-all shadow-md cursor-pointer whitespace-nowrap shrink-0 hover:scale-[1.02]"
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5" />
+          <span>Скачать Excel (.xlsx)</span>
+        </button>
+      </div>
+    </header>
+  );
+};
