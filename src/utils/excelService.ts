@@ -194,10 +194,31 @@ export async function saveExcelChoosingLocation(
 }
 
 // Mobile Web Share API helper (attaches actual .xlsx file directly to WhatsApp / Telegram)
+export function canShareFilesInBrowser(): boolean {
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      return false;
+    }
+    if (typeof window !== 'undefined' && window.self !== window.top) {
+      // Browsers often block Web Share API inside cross-origin iframes
+      return false;
+    }
+    if (typeof navigator.canShare === 'function') {
+      const probe = new File([''], 'probe.xlsx', {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      return navigator.canShare({ files: [probe] });
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function shareExcelFileMobile(
   items: InventoryItem[],
   customFileName: string = 'Sklad_Import'
-): Promise<{ shared: boolean; reason?: string }> {
+): Promise<{ shared: boolean; reason?: 'cancelled' | 'not_supported' | 'fallback_needed' }> {
   try {
     const cleanName = customFileName.trim().endsWith('.xlsx')
       ? customFileName.trim()
@@ -221,7 +242,7 @@ export async function shareExcelFileMobile(
     if (err?.name === 'AbortError') {
       return { shared: false, reason: 'cancelled' };
     }
-    return { shared: false, reason: 'error' };
+    return { shared: false, reason: 'fallback_needed' };
   }
 }
 
@@ -258,11 +279,34 @@ export function buildWhatsAppReportText(items: InventoryItem[]): string {
   return lines.join('\n');
 }
 
-export function buildWhatsAppUrl(items: InventoryItem[], phoneNumber?: string): string {
+export function normalizeWhatsAppPhone(phoneNumber?: string): string {
+  let digits = (phoneNumber || '').replace(/[^\d]/g, '');
+  // Convert CIS/KZ/RU 11-digit numbers starting with 8 (e.g. 8707...) to 7707...
+  if (digits.length === 11 && digits.startsWith('8')) {
+    digits = `7${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+export function buildWhatsAppUrls(
+  items: InventoryItem[],
+  phoneNumber?: string
+): { webUrl: string; appUrl: string; cleanPhone: string } {
   const text = buildWhatsAppReportText(items);
-  const cleanPhone = (phoneNumber || '').replace(/[^\d]/g, '');
-  const base = cleanPhone ? `https://wa.me/${cleanPhone}` : 'https://wa.me/';
-  return `${base}?text=${encodeURIComponent(text)}`;
+  const cleanPhone = normalizeWhatsAppPhone(phoneNumber);
+  const params = new URLSearchParams();
+  if (cleanPhone) params.set('phone', cleanPhone);
+  params.set('text', text);
+
+  return {
+    webUrl: `https://api.whatsapp.com/send?${params.toString()}`,
+    appUrl: `whatsapp://send?${params.toString()}`,
+    cleanPhone,
+  };
+}
+
+export function buildWhatsAppUrl(items: InventoryItem[], phoneNumber?: string): string {
+  return buildWhatsAppUrls(items, phoneNumber).webUrl;
 }
 
 function setSheetColumnWidths(sheet: XLSX.WorkSheet) {

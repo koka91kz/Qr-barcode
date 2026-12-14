@@ -16,7 +16,8 @@ import {
   detectDeviceDownloadFolder,
   saveExcelChoosingLocation,
   shareExcelFileMobile,
-  buildWhatsAppUrl,
+  canShareFilesInBrowser,
+  buildWhatsAppUrls,
   buildWhatsAppReportText,
   SaveLocationResult
 } from '../utils/excelService';
@@ -45,7 +46,21 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
   if (!isOpen) return null;
 
   const deviceFolder = detectDeviceDownloadFolder();
-  const waUrl = buildWhatsAppUrl(items, whatsappPhone);
+  const { webUrl, appUrl, cleanPhone } = buildWhatsAppUrls(items, whatsappPhone);
+  const isMobile =
+    typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+  const openWhatsAppLink = () => {
+    const a = document.createElement('a');
+    a.href = isMobile ? appUrl : webUrl;
+    if (!isMobile) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
 
   const handleSaveToPhone = async () => {
     setIsSaving(true);
@@ -57,14 +72,27 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
 
   const handleShareExcelToWhatsApp = async () => {
     setShareMessage(null);
+
+    // If native file sharing isn't available (e.g. iframe / WebView), immediately download Excel AND launch WhatsApp
+    if (!canShareFilesInBrowser()) {
+      const result = await saveExcelChoosingLocation(items, fileName);
+      setSaveResult(result);
+      openWhatsAppLink();
+      setShareMessage(
+        `Файл "${result.fileName}" сохранён в Загрузки и открывается WhatsApp${cleanPhone ? ` (+${cleanPhone})` : ''}. Прикрепите скачанный файл в чате или отправьте список кнопками ниже.`
+      );
+      return;
+    }
+
     const res = await shareExcelFileMobile(items, fileName.replace(/\.xlsx$/i, ''));
     if (res.shared) {
       setShareMessage('Файл Excel (.xlsx) передан в WhatsApp!');
-    } else if (res.reason === 'not_supported') {
+    } else if (res.reason !== 'cancelled') {
       const result = await saveExcelChoosingLocation(items, fileName);
       setSaveResult(result);
+      openWhatsAppLink();
       setShareMessage(
-        'Файл сохранён в «Загрузки» на телефоне. Вы можете прикрепить его в чате WhatsApp или отправить списком кнопкой ниже.'
+        `Файл "${result.fileName}" сохранён в Загрузки. Нажмите кнопку ниже, чтобы открыть WhatsApp и прикрепить файл.`
       );
     }
   };
@@ -120,7 +148,7 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
               type="tel"
               value={whatsappPhone}
               onChange={(e) => setWhatsappPhone(e.target.value)}
-              placeholder="+7 999 123 45 67"
+              placeholder="+7 707 141 31 11"
               className="w-full min-h-[44px] bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-200 font-mono focus:outline-none focus:border-[#25D366]"
             />
           </div>
@@ -136,15 +164,26 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
               <span>Отправить файл Excel (.xlsx) в WhatsApp</span>
             </button>
 
-            {/* Direct link to WhatsApp chat with formatted barcode text */}
+            {/* Direct WhatsApp app link (Android / iPhone) */}
+            {isMobile && (
+              <a
+                href={appUrl}
+                className="w-full min-h-[46px] flex items-center justify-center gap-2 px-4 py-2.5 bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#25D366] border border-[#25D366]/45 font-bold text-xs rounded-xl transition-colors text-center"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Открыть приложение WhatsApp напрямую</span>
+              </a>
+            )}
+
+            {/* Web fallback link to WhatsApp chat with formatted barcode text */}
             <a
-              href={waUrl}
+              href={webUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="w-full min-h-[46px] flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-[#25D366] border border-[#25D366]/40 font-bold text-xs rounded-xl transition-colors text-center"
             >
               <MessageCircle className="w-4 h-4" />
-              <span>Отправить список штрих-кодов сообщением</span>
+              <span>Отправить список штрих-кодов через WhatsApp Web</span>
             </a>
           </div>
 

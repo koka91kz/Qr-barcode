@@ -886,9 +886,53 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
     });
+
+    app.get('/@vite/client', (req, res, next) => {
+      delete req.headers['if-none-match'];
+      delete req.headers['if-modified-since'];
+      const origEnd = res.end.bind(res);
+      const chunks: Buffer[] = [];
+      (res as any).write = (chunk: any, encoding?: any, cb?: any) => {
+        if (chunk) {
+          chunks.push(
+            Buffer.isBuffer(chunk)
+              ? chunk
+              : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8')
+          );
+        }
+        if (typeof encoding === 'function') encoding();
+        else if (typeof cb === 'function') cb();
+        return true;
+      };
+      (res as any).end = (chunk?: any, encoding?: any, cb?: any) => {
+        if (chunk && typeof chunk !== 'function') {
+          chunks.push(
+            Buffer.isBuffer(chunk)
+              ? chunk
+              : Buffer.from(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8')
+          );
+        }
+        let body = Buffer.concat(chunks).toString('utf8');
+        const targetSig = 'const createWebSocketModuleRunnerTransport = (options) => {';
+        if (body.includes(targetSig)) {
+          body = body.replace(
+            targetSig,
+            'const createWebSocketModuleRunnerTransport = () => ({ async connect({ onMessage }) { onMessage?.({ type: "custom", event: "vite:ws:connect", data: {} }); }, async disconnect() {}, send() {} }); const __unusedCreateWebSocketModuleRunnerTransport = (options) => {'
+          );
+          res.removeHeader('Content-Length');
+          res.removeHeader('ETag');
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+        const callback = typeof chunk === 'function' ? chunk : typeof encoding === 'function' ? encoding : cb;
+        return origEnd(Buffer.from(body, 'utf8'), callback);
+      };
+      next();
+    });
+
     app.use(vite.middlewares);
   }
 
