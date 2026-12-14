@@ -89,23 +89,27 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-5 shadow-2xl overflow-y-auto max-h-[90vh]">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+      <div className="bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 space-y-5 shadow-2xl overflow-y-auto max-h-[92dvh]">
+        {/* Mobile grab handle */}
+        <div className="w-10 h-1 rounded-full bg-slate-700 mx-auto -mt-1 sm:hidden" />
+
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div>
+          <div className="min-w-0 pr-2">
             <span className="text-[11px] font-mono uppercase text-emerald-400">
-              Движение и Жизненный Цикл Товара
+              Статус и Движение Посылки
             </span>
-            <h3 className="text-base font-bold text-white truncate max-w-sm">
+            <h3 className="text-base font-bold text-white truncate">
               {item.flag} {item.name}
             </h3>
-            <span className="text-xs text-slate-400 font-mono">
-              Штрих-код: {item.barcode}
+            <span className="text-xs text-slate-400 font-mono block truncate">
+              Трек / код: {item.barcode}
             </span>
           </div>
           <button
             onClick={onClose}
-            className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-slate-800/70 hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer shrink-0"
+            aria-label="Закрыть"
           >
             <X className="w-5 h-5" />
           </button>
@@ -121,7 +125,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleStatusChange('inbound')}
-                className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                className={`p-3 min-h-[52px] rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer active:scale-[0.98] ${
                   status === 'inbound'
                     ? 'bg-blue-500/20 border-blue-500 text-blue-300 font-semibold shadow-sm'
                     : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
@@ -137,7 +141,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleStatusChange('in_stock')}
-                className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                className={`p-3 min-h-[52px] rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer active:scale-[0.98] ${
                   status === 'in_stock'
                     ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 font-semibold shadow-sm'
                     : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
@@ -153,7 +157,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleStatusChange('dispatched')}
-                className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                className={`p-3 min-h-[52px] rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer active:scale-[0.98] ${
                   status === 'dispatched'
                     ? 'bg-amber-500/20 border-amber-500 text-amber-300 font-semibold shadow-sm'
                     : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
@@ -169,7 +173,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleStatusChange('delivered')}
-                className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                className={`p-3 min-h-[52px] rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer active:scale-[0.98] ${
                   status === 'delivered'
                     ? 'bg-purple-500/20 border-purple-500 text-purple-300 font-semibold shadow-sm'
                     : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
@@ -186,7 +190,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 
           {/* Recipient / Delivery field (highlighted when status is 'delivered') */}
           <div className={status === 'delivered' ? 'p-3 bg-purple-950/20 rounded-xl border border-purple-500/30' : ''}>
-            <label className="block text-slate-300 font-semibold mb-1">
+            <label className="block text-slate-300 font-semibold mb-1.5">
               {status === 'delivered' ? 'Кому отдал (ФИО клиента / Курьер):' : 'Получатель / Клиент:'}
             </label>
             <input
@@ -194,7 +198,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               value={recipient}
               onChange={(e) => setRecipient(e.target.value)}
               placeholder="ФИО клиента, телефон или название компании..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+              className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
             />
           </div>
 
@@ -206,7 +210,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
@@ -218,7 +222,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                   setCountry(e.target.value);
                   if (sel) setFlag(sel.flag);
                 }}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               >
                 {Object.values(KNOWN_COUNTRIES).map((c, i) => (
                   <option key={i} value={c.name}>
@@ -230,15 +234,15 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           </div>
 
           {/* Quantity, Weight, Price */}
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-3 gap-2.5">
             <div>
-              <label className="block text-slate-400 mb-1">Количество (шт):</label>
+              <label className="block text-slate-400 mb-1">Кол-во (шт):</label>
               <input
                 type="number"
                 min="1"
                 value={quantity}
                 onChange={(e) => setQuantity(Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
@@ -249,7 +253,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 value={weightKg}
                 onChange={(e) => setWeightKg(e.target.value)}
                 placeholder="0.0"
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
@@ -259,13 +263,13 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
                 placeholder="0"
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
               />
             </div>
           </div>
 
           {/* Warehouse Shelf & Notes */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-slate-400 mb-1">Место на складе:</label>
               <input
@@ -273,7 +277,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 value={warehouseLocation}
                 onChange={(e) => setWarehouseLocation(e.target.value)}
                 placeholder="Стеллаж A-01, Полка 2"
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
@@ -283,22 +287,22 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Номер рейса, пломба, состояние"
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-4 border-t border-slate-800">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg cursor-pointer"
+              className="min-h-[44px] px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl cursor-pointer"
             >
               Отмена
             </button>
             <button
               type="submit"
-              className="px-5 py-2 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold rounded-lg cursor-pointer flex items-center gap-1.5 shadow-sm"
+              className="min-h-[48px] px-5 py-2.5 bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 font-bold rounded-xl cursor-pointer flex items-center justify-center gap-1.5 shadow-sm"
             >
               <Check className="w-4 h-4" />
               <span>Сохранить в реестр</span>

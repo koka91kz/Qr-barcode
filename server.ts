@@ -622,6 +622,126 @@ app.post('/api/analyze-threat', async (req, res) => {
   }
 });
 
+// 4. API: AI Shipping Label OCR & Recipient Extraction (Specialized for China Cargo & Cainiao/YunExpress)
+app.post('/api/parse-shipping-label', async (req, res) => {
+  try {
+    const { imageBase64, labelText } = req.body;
+
+    if (!imageBase64 && !labelText) {
+      res.status(400).json({ success: false, error: 'Отсутствует изображение или текст этикетки' });
+      return;
+    }
+
+    let parsedResult: any = null;
+
+    // 1. If Gemini AI is available and image provided, run multimodal vision OCR
+    if (aiClient && imageBase64) {
+      try {
+        let cleanBase64 = imageBase64;
+        let mimeType = 'image/jpeg';
+
+        if (imageBase64.includes(';base64,')) {
+          const parts = imageBase64.split(';base64,');
+          mimeType = parts[0].replace('data:', '') || 'image/jpeg';
+          cleanBase64 = parts[1];
+        }
+
+        const prompt = `Ты эксперт по логистике и автоматическому распознаванию транспортных накладных и посылок, в основном из Китая (AliExpress, Cainiao, YunExpress, SF Express, J-NET, China Post, Карго Гуанчжоу/Иу/Шэньчжэнь).
+Внимательно прочитай текст на этикетке посылки на фото.
+Особое внимание удели полю ПОЛУЧАТЕЛЯ (блоки "To:", "Consignee:", "收件人:", "Receiver:", "Deliver to:"). Имя может быть на латинице (например: "IVANOV IVAN", "ALEKSEY SMIRNOV", "KOKA") или на русском.
+
+Ответь СТРОГО в формате JSON без разметки:
+{
+  "recipientName": "Имя или ФИО получателя (строка, без лишних префиксов To/Consignee)",
+  "recipientPhone": "Номер телефона получателя если есть (например +7...)",
+  "trackingNumber": "Трек-номер или номер накладной (например LP00..., YT24..., SF..., 14 цифр)",
+  "goodsDescription": "Краткое наименование товара на русском языке (например: Смартфон, Чехлы, Электроника, Текстиль, Обувь)",
+  "originCountry": "Китай",
+  "weightKg": 0.5,
+  "destinationCity": "Город доставки если указан",
+  "logisticsProvider": "Cainiao / YunExpress / SF Express / Почта / Карго"
+}`;
+
+        const response = await aiClient.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    data: cleanBase64,
+                    mimeType,
+                  },
+                },
+                { text: prompt },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+          },
+        });
+
+        if (response.text) {
+          parsedResult = JSON.parse(response.text);
+        }
+      } catch (aiErr) {
+        console.warn('Gemini multimodal OCR failed, falling back to heuristics:', aiErr);
+      }
+    }
+
+    // 2. Fallback heuristic parser (for text input or if AI unavailable)
+    if (!parsedResult) {
+      const raw = (labelText || '').toString();
+      let recipientName = '';
+      let recipientPhone = '';
+      let trackingNumber = '';
+      let goodsDescription = 'Товар из Китая (Карго)';
+
+      // Extract recipient name patterns (To:, Consignee:, 收件人:) - stop at newline
+      const nameMatch =
+        raw.match(/(?:To|Consignee|收件人|Receiver|Получатель|Deliver to)[：:\s]+([^\r\n,;]{2,45})/i) ||
+        raw.match(/Name[：:\s]+([^\r\n,;]{2,45})/i);
+      if (nameMatch) {
+        recipientName = nameMatch[1].trim();
+      }
+
+      // Extract phone
+      const phoneMatch = raw.match(/(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}/);
+      if (phoneMatch) {
+        recipientPhone = phoneMatch[0].trim();
+      }
+
+      // Extract tracking number (LP..., YT..., SF..., etc.)
+      const trackMatch = raw.match(/\b(LP\w{10,20}|YT\d{10,18}|SF\d{10,18}|VR\d{10,18}|[A-Z]{2}\d{9}CN|\d{14})\b/i);
+      if (trackMatch) {
+        trackingNumber = trackMatch[1];
+      }
+
+      parsedResult = {
+        recipientName: recipientName || 'Получатель посылки',
+        recipientPhone: recipientPhone || '',
+        trackingNumber: trackingNumber || '',
+        goodsDescription,
+        originCountry: 'Китай',
+        logisticsProvider: trackingNumber.startsWith('LP') ? 'Cainiao' : trackingNumber.startsWith('YT') ? 'YunExpress' : 'Карго Китай',
+      };
+    }
+
+    res.json({
+      success: true,
+      data: parsedResult,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: 'Ошибка при распознавании накладной: ' + (error instanceof Error ? error.message : String(error)),
+    });
+  }
+});
+
 // Configure Vite or Static files
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {

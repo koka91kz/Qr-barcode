@@ -13,7 +13,12 @@ import {
   Truck,
   ArrowUpDown,
   Download,
-  AlertCircle
+  Share2,
+  CheckSquare,
+  Square,
+  DollarSign,
+  Scale,
+  MessageCircle
 } from 'lucide-react';
 import { InventoryItem, ItemStatus, InventoryStats } from '../types/inventory';
 import { STATUS_LABELS, exportInventoryToExcel, parseExcelFile } from '../utils/excelService';
@@ -26,7 +31,11 @@ interface InventoryTableProps {
   onOpenMovementModal: (item: InventoryItem) => void;
   onOpenAddNewModal: () => void;
   onImportItems: (items: InventoryItem[]) => void;
+  onOpenExportModal: (subsetItems?: InventoryItem[]) => void;
 }
+
+type SortField = 'inboundDate' | 'name' | 'country' | 'quantity' | 'price' | 'status';
+type SortOrder = 'asc' | 'desc';
 
 export const InventoryTable: React.FC<InventoryTableProps> = ({
   items,
@@ -36,12 +45,27 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
   onOpenMovementModal,
   onOpenAddNewModal,
   onImportItems,
+  onOpenExportModal,
 }) => {
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterCountry, setFilterCountry] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [isExporting, setIsExporting] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  // Mobile-friendly handover bottom sheet (replaces browser prompt)
+  const [handoverMode, setHandoverMode] = useState<'single' | 'bulk' | null>(null);
+  const [handoverTarget, setHandoverTarget] = useState<InventoryItem | null>(null);
+  const [handoverRecipientInput, setHandoverRecipientInput] = useState('');
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+
+  // Sorting
+  const [sortField, setSortField] = useState<SortField>('inboundDate');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
+
+  // Multi-selection for bulk operations
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   // Filter items
   const filteredItems = items.filter((item) => {
@@ -60,13 +84,83 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
     return true;
   });
 
-  const handleExport = () => {
-    setIsExporting(true);
-    exportInventoryToExcel(items, 'Reestr_Sklad_Import');
-    setTimeout(() => setIsExporting(false), 1500);
+  // Sort filtered items
+  const sortedItems = [...filteredItems].sort((a, b) => {
+    let aVal: any = a[sortField];
+    let bVal: any = b[sortField];
+
+    if (sortField === 'inboundDate') {
+      aVal = new Date(a.inboundDate).getTime();
+      bVal = new Date(b.inboundDate).getTime();
+    } else if (sortField === 'quantity' || sortField === 'price') {
+      aVal = aVal || 0;
+      bVal = bVal || 0;
+    } else {
+      aVal = (aVal || '').toString().toLowerCase();
+      bVal = (bVal || '').toString().toLowerCase();
+    }
+
+    if (aVal < bVal) return sortOrder === 'asc' ? -1 : 1;
+    if (aVal > bVal) return sortOrder === 'asc' ? 1 : -1;
+    return 0;
+  });
+
+  const toggleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortField(field);
+      setSortOrder('desc');
+    }
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size === sortedItems.length && sortedItems.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(sortedItems.map((i) => i.id)));
+    }
+  };
+
+  const toggleSelectItem = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleExport = (subsetOnly: boolean = false) => {
+    const target = subsetOnly && selectedIds.size > 0
+      ? items.filter((i) => selectedIds.has(i.id))
+      : items;
+    onOpenExportModal(target);
+  };
+
+  // Bulk Handover ("Отдать все выбранные") via bottom sheet
+  const handleBulkHandover = () => {
+    if (selectedIds.size === 0) return;
+    setHandoverTarget(null);
+    setHandoverRecipientInput('Клиент (Партия)');
+    setHandoverMode('bulk');
+  };
+
+  // Bulk Delete
+  const handleBulkDelete = () => {
+    if (selectedIds.size === 0) return;
+    if (!confirmBulkDelete) {
+      setConfirmBulkDelete(true);
+      setTimeout(() => setConfirmBulkDelete(false), 4000);
+      return;
+    }
+    selectedIds.forEach((id) => onDeleteItem(id));
+    setSelectedIds(new Set());
+    setConfirmBulkDelete(false);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImportError(null);
     if (e.target.files && e.target.files[0]) {
       try {
         const imported = await parseExcelFile(e.target.files[0]);
@@ -75,42 +169,78 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
           setImportNotice(`Успешно импортировано ${imported.length} позиций из Excel!`);
           setTimeout(() => setImportNotice(null), 4000);
         }
-      } catch (err) {
-        alert('Ошибка при чтении Excel файла: проверьте формат.');
+      } catch {
+        setImportError('Не удалось прочитать Excel файл. Проверьте формат (.xlsx / .xls / .csv).');
       }
     }
   };
 
-  // One-click quick "Отдал клиенту"
+  // Quick single handover via bottom sheet
   const handleQuickHandover = (item: InventoryItem) => {
-    const recipientName = prompt(
-      `Кому отдан товар "${item.name}" (штрих-код ${item.barcode})?`,
-      item.recipient || 'Клиент (Самовывоз)'
-    );
+    setHandoverTarget(item);
+    setHandoverRecipientInput(item.recipient || 'Клиент (Самовывоз)');
+    setHandoverMode('single');
+  };
 
-    if (recipientName !== null) {
+  const submitHandover = (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalName = handoverRecipientInput.trim() || 'Клиент';
+
+    if (handoverMode === 'single' && handoverTarget) {
       const updated: InventoryItem = {
-        ...item,
+        ...handoverTarget,
         status: 'delivered',
-        recipient: recipientName.trim() || 'Клиент',
+        recipient: finalName,
         outboundDate: new Date().toISOString(),
         history: [
-          ...item.history,
+          ...handoverTarget.history,
           {
             id: `h_${Date.now()}`,
             timestamp: new Date().toISOString(),
             action: 'handed_over',
-            statusLabel: `Отдал клиенту: ${recipientName.trim() || 'Клиент'}`,
-            quantity: item.quantity,
-            recipient: recipientName.trim() || 'Клиент',
+            statusLabel: `Отдал клиенту: ${finalName}`,
+            quantity: handoverTarget.quantity,
+            recipient: finalName,
           },
         ],
       };
       onUpdateItem(updated);
+    } else if (handoverMode === 'bulk') {
+      for (const item of items) {
+        if (selectedIds.has(item.id)) {
+          const updated: InventoryItem = {
+            ...item,
+            status: 'delivered',
+            recipient: finalName,
+            outboundDate: new Date().toISOString(),
+            history: [
+              ...item.history,
+              {
+                id: `h_bulk_${Date.now()}_${item.id}`,
+                timestamp: new Date().toISOString(),
+                action: 'handed_over',
+                statusLabel: `Массово отдал клиенту: ${finalName}`,
+                quantity: item.quantity,
+                recipient: finalName,
+              },
+            ],
+          };
+          onUpdateItem(updated);
+        }
+      }
+      setSelectedIds(new Set());
     }
+
+    setHandoverMode(null);
+    setHandoverTarget(null);
   };
 
   const uniqueCountries = Array.from(new Set(items.map((i) => i.country))).filter(Boolean);
+
+  // Compute table totals
+  const totalShownQty = sortedItems.reduce((acc, i) => acc + (i.quantity || 1), 0);
+  const totalShownWeight = sortedItems.reduce((acc, i) => acc + (i.weightKg || 0), 0);
+  const totalShownPrice = sortedItems.reduce((acc, i) => acc + (i.price ? i.price * (i.quantity || 1) : 0), 0);
 
   const getStatusBadge = (status: ItemStatus) => {
     switch (status) {
@@ -204,19 +334,26 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
             </p>
           </div>
 
-          {/* Primary Universal Excel Controls */}
-          <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Primary Universal Excel & WhatsApp Controls */}
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 flex-wrap">
             <button
-              onClick={handleExport}
-              disabled={isExporting}
-              className="flex items-center gap-2 px-4 py-2 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs rounded-xl shadow-md transition-all cursor-pointer"
+              onClick={() => handleExport(false)}
+              className="flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 font-bold text-xs rounded-xl shadow-md transition-all cursor-pointer"
             >
-              <Download className="w-4 h-4" />
-              <span>{isExporting ? 'Сохранение...' : 'Скачать Excel (.xlsx)'}</span>
+              <Download className="w-4 h-4 shrink-0" />
+              <span>Сохранить Excel</span>
             </button>
 
-            <label className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-xl cursor-pointer transition-colors">
-              <Upload className="w-3.5 h-3.5" />
+            <button
+              onClick={() => handleExport(false)}
+              className="flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] bg-[#25D366]/15 active:scale-[0.98] hover:bg-[#25D366]/25 text-[#25D366] border border-[#25D366]/40 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>WhatsApp</span>
+            </button>
+
+            <label className="flex items-center justify-center gap-1.5 px-3 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-xl cursor-pointer transition-colors">
+              <Upload className="w-3.5 h-3.5 shrink-0" />
               <span>Импорт Excel</span>
               <input
                 type="file"
@@ -228,18 +365,67 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
 
             <button
               onClick={onOpenAddNewModal}
-              className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-xl cursor-pointer transition-colors"
+              className="flex items-center justify-center gap-1.5 px-3 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-xl cursor-pointer transition-colors"
             >
-              <Plus className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Добавить вручную</span>
+              <Plus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Добавить</span>
             </button>
           </div>
         </div>
 
         {importNotice && (
-          <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
             <span>{importNotice}</span>
+          </div>
+        )}
+
+        {importError && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2">
+            <span>{importError}</span>
+            <button onClick={() => setImportError(null)} className="underline cursor-pointer">
+              Ок
+            </button>
+          </div>
+        )}
+
+        {/* Bulk Action Toolbar (Appears when items are checked) */}
+        {selectedIds.size > 0 && (
+          <div className="p-3 bg-emerald-950/30 border border-emerald-500/40 rounded-xl flex flex-wrap items-center justify-between gap-3 animate-fade-in text-xs">
+            <div className="flex items-center gap-2 text-white font-medium">
+              <CheckSquare className="w-4 h-4 text-emerald-400" />
+              <span>Выбрано позиций: <strong>{selectedIds.size}</strong></span>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                onClick={handleBulkHandover}
+                className="flex items-center gap-1.5 px-3 min-h-[40px] bg-purple-500 hover:bg-purple-400 text-white font-semibold rounded-xl shadow-sm transition-colors cursor-pointer"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Отдать выбранные</span>
+              </button>
+
+              <button
+                onClick={() => handleExport(true)}
+                className="flex items-center gap-1.5 px-3 min-h-[40px] bg-slate-800 hover:bg-slate-700 text-emerald-400 rounded-xl transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Excel / WhatsApp</span>
+              </button>
+
+              <button
+                onClick={handleBulkDelete}
+                className={`flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl transition-colors cursor-pointer ${
+                  confirmBulkDelete
+                    ? 'bg-rose-500 text-white font-bold'
+                    : 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{confirmBulkDelete ? 'Точно удалить?' : 'Удалить'}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -248,16 +434,16 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
           {/* Status Tabs */}
           <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-xl overflow-x-auto">
             {[
-              { id: 'all', label: 'Все товары' },
+              { id: 'all', label: 'Все' },
               { id: 'inbound', label: '📥 Приход' },
-              { id: 'in_stock', label: '📦 На складе' },
+              { id: 'in_stock', label: '📦 Склад' },
               { id: 'dispatched', label: '📤 Выход' },
               { id: 'delivered', label: '🤝 Отдал' },
             ].map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setFilterStatus(tab.id)}
-                className={`px-3 py-1.5 text-xs rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-3 min-h-[40px] text-xs rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   filterStatus === tab.id
                     ? 'bg-slate-800 text-white font-semibold shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
@@ -271,20 +457,20 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
           {/* Search & Country dropdown */}
           <div className="flex items-center gap-2">
             <div className="relative flex-1 sm:w-64">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Поиск по названию, треку, получателю..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+                placeholder="Поиск: товар, трек, имя..."
+                className="w-full min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-2 text-base sm:text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
               />
             </div>
 
             <select
               value={filterCountry}
               onChange={(e) => setFilterCountry(e.target.value)}
-              className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-300 focus:outline-none focus:border-emerald-400"
+              className="min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-base sm:text-xs text-slate-300 focus:outline-none focus:border-emerald-400"
             >
               <option value="all">Все страны</option>
               {uniqueCountries.map((c, i) => (
@@ -296,24 +482,182 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
           </div>
         </div>
 
-        {/* HIGH DENSITY DATA GRID TABLE */}
-        <div className="overflow-x-auto rounded-xl border border-slate-800">
+        {/* MOBILE TOUCH CARGO CARDS (Phone viewports < 768px) */}
+        <div className="md:hidden space-y-3">
+          {sortedItems.length === 0 ? (
+            <div className="py-10 text-center text-slate-500 bg-slate-950/50 rounded-2xl border border-slate-800">
+              <Package className="w-8 h-8 text-slate-600 mx-auto mb-2" />
+              <div className="text-xs">Товаров не найдено</div>
+            </div>
+          ) : (
+            sortedItems.map((item) => {
+              const badge = getStatusBadge(item.status);
+              const isChecked = selectedIds.has(item.id);
+              return (
+                <div
+                  key={item.id}
+                  className={`p-4 rounded-2xl border transition-all space-y-3 ${
+                    isChecked
+                      ? 'bg-emerald-950/25 border-emerald-500/50'
+                      : 'bg-slate-950/80 border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSelectItem(item.id)}
+                        className="mt-1 w-5 h-5 rounded accent-emerald-400 cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-base">{item.flag}</span>
+                          <span className="font-mono text-xs font-bold text-emerald-400 select-all">
+                            {item.barcode}
+                          </span>
+                        </div>
+                        <div className="text-sm font-bold text-white mt-0.5 leading-snug">
+                          {item.name}
+                        </div>
+                      </div>
+                    </div>
+
+                    <span
+                      className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium border ${badge.classes}`}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+
+                  {/* Recipient & Metrics Row */}
+                  <div className="flex items-center justify-between text-xs text-slate-400 bg-slate-900/70 rounded-xl p-2.5">
+                    <div className="min-w-0 pr-2">
+                      <span className="text-[10px] text-slate-500 block">Получатель:</span>
+                      <span className={item.recipient ? 'text-purple-300 font-semibold truncate block' : 'text-slate-600'}>
+                        {item.recipient || 'Не указан'}
+                      </span>
+                    </div>
+                    <div className="text-right font-mono shrink-0">
+                      <span className="text-white font-bold">{item.quantity} шт.</span>
+                      {item.weightKg && (
+                        <span className="text-[10px] text-slate-400 block">{item.weightKg} кг</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Touch Action Buttons (>= 44px height) */}
+                  <div className="flex items-center gap-2 pt-0.5">
+                    {item.status !== 'delivered' && (
+                      <button
+                        onClick={() => handleQuickHandover(item)}
+                        className="flex-1 min-h-[44px] bg-purple-500/20 active:scale-[0.98] hover:bg-purple-500/30 text-purple-300 border border-purple-500/30 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <UserCheck className="w-4 h-4" />
+                        <span>Отдал</span>
+                      </button>
+                    )}
+
+                    <button
+                      onClick={() => onOpenMovementModal(item)}
+                      className="flex-1 min-h-[44px] bg-slate-800 active:scale-[0.98] hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                      <span>Изменить</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        if (pendingDeleteId === item.id) {
+                          onDeleteItem(item.id);
+                          setPendingDeleteId(null);
+                        } else {
+                          setPendingDeleteId(item.id);
+                          setTimeout(() => setPendingDeleteId((cur) => (cur === item.id ? null : cur)), 3500);
+                        }
+                      }}
+                      className={`min-h-[44px] px-3 rounded-xl flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                        pendingDeleteId === item.id
+                          ? 'bg-rose-500 text-white text-xs font-bold'
+                          : 'min-w-[44px] bg-slate-900 hover:bg-rose-500/15 text-slate-400 hover:text-rose-400 border border-slate-800'
+                      }`}
+                      aria-label="Удалить"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      {pendingDeleteId === item.id && <span>Точно?</span>}
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* DESKTOP DATA GRID TABLE (>= 768px) */}
+        <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-800">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="bg-slate-950/90 text-slate-400 border-b border-slate-800 font-medium">
-                <th className="py-3 px-3 w-12 text-center">№</th>
-                <th className="py-3 px-3">Штрих-код / Трек</th>
-                <th className="py-3 px-3">Наименование</th>
-                <th className="py-3 px-3">Страна</th>
-                <th className="py-3 px-3">Статус</th>
-                <th className="py-3 px-3 text-right">Кол-во</th>
-                <th className="py-3 px-3">Дата прихода</th>
+              <tr className="bg-slate-950/90 text-slate-400 border-b border-slate-800 font-medium select-none">
+                <th className="py-3 px-3 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.size === sortedItems.length && sortedItems.length > 0}
+                    onChange={toggleSelectAll}
+                    className="rounded accent-emerald-400 cursor-pointer"
+                  />
+                </th>
+                <th className="py-3 px-2 w-10 text-center">№</th>
+                <th
+                  onClick={() => toggleSort('name')}
+                  className="py-3 px-3 cursor-pointer hover:text-white transition-colors"
+                >
+                  <div className="flex items-center gap-1">
+                    <span>Штрих-код / Наименование</span>
+                    <ArrowUpDown className="w-3 h-3 text-slate-500" />
+                  </div>
+                </th>
+                <th
+                  onClick={() => toggleSort('country')}
+                  className="py-3 px-3 cursor-pointer hover:text-white transition-colors"
+                >
+                  <div className="flex items-center gap-1">
+                    <span>Страна</span>
+                    <ArrowUpDown className="w-3 h-3 text-slate-500" />
+                  </div>
+                </th>
+                <th
+                  onClick={() => toggleSort('status')}
+                  className="py-3 px-3 cursor-pointer hover:text-white transition-colors"
+                >
+                  <div className="flex items-center gap-1">
+                    <span>Статус</span>
+                    <ArrowUpDown className="w-3 h-3 text-slate-500" />
+                  </div>
+                </th>
+                <th
+                  onClick={() => toggleSort('quantity')}
+                  className="py-3 px-3 text-right cursor-pointer hover:text-white transition-colors"
+                >
+                  <div className="flex items-center justify-end gap-1">
+                    <span>Кол-во</span>
+                    <ArrowUpDown className="w-3 h-3 text-slate-500" />
+                  </div>
+                </th>
+                <th
+                  onClick={() => toggleSort('inboundDate')}
+                  className="py-3 px-3 cursor-pointer hover:text-white transition-colors"
+                >
+                  <div className="flex items-center gap-1">
+                    <span>Дата прихода</span>
+                    <ArrowUpDown className="w-3 h-3 text-slate-500" />
+                  </div>
+                </th>
                 <th className="py-3 px-3">Кому отдал</th>
                 <th className="py-3 px-3 text-right">Действия</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 bg-slate-900/30">
-              {filteredItems.length === 0 ? (
+              {sortedItems.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-12 text-center text-slate-500">
                     <Package className="w-8 h-8 text-slate-600 mx-auto mb-2" />
@@ -324,23 +668,35 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredItems.map((item, idx) => {
+                sortedItems.map((item, idx) => {
                   const badge = getStatusBadge(item.status);
+                  const isChecked = selectedIds.has(item.id);
+
                   return (
                     <tr
                       key={item.id}
-                      className="hover:bg-slate-800/40 transition-colors group"
+                      className={`hover:bg-slate-800/40 transition-colors group ${
+                        isChecked ? 'bg-emerald-950/20' : ''
+                      }`}
                     >
-                      <td className="py-3 px-3 text-slate-500 text-center font-mono tabular-nums">
+                      <td className="py-3 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectItem(item.id)}
+                          className="rounded accent-emerald-400 cursor-pointer"
+                        />
+                      </td>
+
+                      <td className="py-3 px-2 text-slate-500 text-center font-mono tabular-nums">
                         {idx + 1}
                       </td>
 
-                      <td className="py-3 px-3 font-mono text-slate-200 select-all font-semibold">
-                        {item.barcode}
-                      </td>
-
-                      <td className="py-3 px-3 font-medium text-white max-w-[220px]">
-                        <div className="truncate" title={item.name}>
+                      <td className="py-3 px-3 font-medium text-white max-w-[240px]">
+                        <div className="font-mono text-emerald-400 text-xs font-semibold select-all">
+                          {item.barcode}
+                        </div>
+                        <div className="truncate text-slate-200 mt-0.5" title={item.name}>
                           {item.name}
                         </div>
                         {item.warehouseLocation && (
@@ -370,6 +726,11 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                             {item.weightKg} кг
                           </span>
                         )}
+                        {item.price && (
+                          <span className="text-[10px] text-emerald-400 block">
+                            {item.price.toLocaleString('ru-RU')} ₽
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3 px-3 font-mono text-slate-400 whitespace-nowrap tabular-nums text-[11px]">
@@ -378,9 +739,16 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
 
                       <td className="py-3 px-3 text-slate-300 max-w-[160px] truncate">
                         {item.recipient ? (
-                          <span className="text-purple-300 font-medium">
-                            {item.recipient}
-                          </span>
+                          <div>
+                            <span className="text-purple-300 font-semibold block truncate">
+                              {item.recipient}
+                            </span>
+                            {item.outboundDate && (
+                              <span className="text-[10px] text-slate-500 font-mono">
+                                {new Date(item.outboundDate).toLocaleDateString()}
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-slate-600">—</span>
                         )}
@@ -388,7 +756,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
 
                       <td className="py-3 px-3 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
-                          {/* If not yet delivered, show fast "Отдал" button */}
+                          {/* Fast "Отдал" button */}
                           {item.status !== 'delivered' && (
                             <button
                               onClick={() => handleQuickHandover(item)}
@@ -410,14 +778,23 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
 
                           <button
                             onClick={() => {
-                              if (confirm(`Удалить товар "${item.name}" из реестра?`)) {
+                              if (pendingDeleteId === item.id) {
                                 onDeleteItem(item.id);
+                                setPendingDeleteId(null);
+                              } else {
+                                setPendingDeleteId(item.id);
+                                setTimeout(() => setPendingDeleteId((cur) => (cur === item.id ? null : cur)), 3500);
                               }
                             }}
                             title="Удалить"
-                            className="p-1 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-md transition-colors cursor-pointer"
+                            className={`p-1.5 rounded-md transition-colors cursor-pointer flex items-center gap-1 ${
+                              pendingDeleteId === item.id
+                                ? 'bg-rose-500 text-white text-[10px] font-bold px-2'
+                                : 'text-slate-500 hover:text-rose-400 hover:bg-rose-500/10'
+                            }`}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
+                            {pendingDeleteId === item.id && <span>Удалить?</span>}
                           </button>
                         </div>
                       </td>
@@ -426,24 +803,109 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                 })
               )}
             </tbody>
+
+            {/* TOTALS FOOTER ROW */}
+            {sortedItems.length > 0 && (
+              <tfoot>
+                <tr className="bg-slate-950/80 border-t-2 border-slate-800 text-xs font-semibold text-slate-300">
+                  <td colSpan={5} className="py-3 px-3 text-right text-slate-400">
+                    ИТОГО ПО СПИСКУ:
+                  </td>
+                  <td className="py-3 px-3 text-right font-mono text-emerald-400 tabular-nums">
+                    <div>{totalShownQty} шт.</div>
+                    {totalShownWeight > 0 && (
+                      <div className="text-[10px] text-slate-400">{totalShownWeight.toFixed(1)} кг</div>
+                    )}
+                    {totalShownPrice > 0 && (
+                      <div className="text-[10px] text-amber-400">{totalShownPrice.toLocaleString('ru-RU')} ₽</div>
+                    )}
+                  </td>
+                  <td colSpan={3} className="py-3 px-3 text-slate-500 text-[11px]">
+                    {sortedItems.length} позиций готово к выгрузке
+                  </td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
 
-        {/* Table Footer info */}
-        <div className="flex items-center justify-between text-xs text-slate-500 pt-2">
+        {/* Table Footer info & 1-click Download */}
+        <div className="flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 pt-2 gap-2">
           <div>
-            Показано: <span className="text-white font-mono">{filteredItems.length}</span> из{' '}
+            Показано: <span className="text-white font-mono">{sortedItems.length}</span> из{' '}
             <span className="text-white font-mono">{items.length}</span> товаров
           </div>
           <button
-            onClick={handleExport}
-            className="text-emerald-400 hover:underline flex items-center gap-1 font-semibold cursor-pointer"
+            onClick={() => handleExport(false)}
+            className="text-emerald-400 hover:underline flex items-center gap-1 font-semibold cursor-pointer min-h-[44px]"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Экспортировать этот список в Excel (.xlsx)</span>
+            <span>Сохранить на телефон или отправить в WhatsApp</span>
           </button>
         </div>
       </div>
+
+      {/* MOBILE BOTTOM-SHEET HANDOVER DIALOG (Replaces native window.prompt) */}
+      {handoverMode && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+          <form
+            onSubmit={submitHandover}
+            className="bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl max-w-md w-full p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 space-y-4 shadow-2xl"
+          >
+            <div className="w-10 h-1 rounded-full bg-slate-700 mx-auto -mt-1 sm:hidden" />
+
+            <div>
+              <span className="text-[11px] font-mono uppercase text-purple-400">
+                Выдача посылки клиенту
+              </span>
+              <h4 className="text-base font-bold text-white mt-0.5">
+                {handoverMode === 'bulk'
+                  ? `Отдать ${selectedIds.size} выбранных посылок`
+                  : handoverTarget?.name}
+              </h4>
+              {handoverTarget && (
+                <div className="text-xs font-mono text-emerald-400 mt-0.5">
+                  Трек: {handoverTarget.barcode}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 font-medium mb-1.5">
+                Кому отдано (имя получателя или курьер):
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={handoverRecipientInput}
+                onChange={(e) => setHandoverRecipientInput(e.target.value)}
+                placeholder="Имя или телефон клиента..."
+                className="w-full min-h-[46px] bg-slate-950 border border-purple-500/40 rounded-xl px-3.5 py-2 text-base sm:text-sm text-white focus:outline-none focus:border-purple-400"
+              />
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setHandoverMode(null);
+                  setHandoverTarget(null);
+                }}
+                className="min-h-[44px] flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-xl cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                className="min-h-[48px] flex-1 bg-purple-500 active:scale-[0.98] hover:bg-purple-400 text-white text-xs font-bold rounded-xl cursor-pointer flex items-center justify-center gap-1.5 shadow-lg"
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>Подтвердить выдачу</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

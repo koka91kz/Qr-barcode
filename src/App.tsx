@@ -11,13 +11,13 @@ import { MovementModal } from './components/MovementModal';
 import { AddNewItemModal } from './components/AddNewItemModal';
 import { MovementHistoryView } from './components/MovementHistoryView';
 import { QrGenerator } from './components/QrGenerator';
+import { ExcelExportModal } from './components/ExcelExportModal';
 import { InventoryItem } from './types/inventory';
 import {
   loadInventory,
   saveInventory,
   calculateInventoryStats
 } from './utils/inventoryStorage';
-import { exportInventoryToExcel } from './utils/excelService';
 import {
   QrCode,
   Package,
@@ -25,9 +25,10 @@ import {
   Sparkles,
   FileSpreadsheet,
   Globe2,
-  Lock,
-  Download
+  Download,
+  WifiOff
 } from 'lucide-react';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'scanner' | 'inventory' | 'generator' | 'logs'>('scanner');
@@ -37,6 +38,10 @@ export default function App() {
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [isMovementModalOpen, setIsMovementModalOpen] = useState(false);
   const [isAddNewModalOpen, setIsAddNewModalOpen] = useState(false);
+
+  // Excel & WhatsApp Modal
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportSubset, setExportSubset] = useState<InventoryItem[] | null>(null);
 
   // Sync to localStorage
   useEffect(() => {
@@ -66,35 +71,45 @@ export default function App() {
     setIsMovementModalOpen(true);
   };
 
-  const handleDownloadExcel = () => {
-    exportInventoryToExcel(items, 'Sklad_Import_Tovarov');
+  const handleOpenExportModal = (subset?: InventoryItem[]) => {
+    setExportSubset(subset && subset.length > 0 ? subset : null);
+    setIsExportModalOpen(true);
   };
 
+  const isOnline = useOnlineStatus();
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col selection:bg-emerald-500 selection:text-slate-950">
+    <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col selection:bg-emerald-500 selection:text-slate-950">
       {/* Top Bar Header */}
       <WarehouseHeader
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        onDownloadExcel={handleDownloadExcel}
+        onDownloadExcel={() => handleOpenExportModal()}
         totalItemsCount={items.length}
       />
 
+      {!isOnline && (
+        <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-200 flex items-center justify-center gap-2 text-center">
+          <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+          <span>Офлайн-режим: сканер и база товаров работают локально на телефоне</span>
+        </div>
+      )}
+
       {/* Main Content Area */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-20 md:pb-10">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-10">
         {/* TAB 1: CARGO SCANNER */}
         {activeTab === 'scanner' && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <CargoScanner
               onItemRegistered={handleItemRegistered}
-              onOpenExcelExport={handleDownloadExcel}
+              onOpenExcelExport={() => handleOpenExportModal()}
             />
           </div>
         )}
 
         {/* TAB 2: INVENTORY TABLE */}
         {activeTab === 'inventory' && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <InventoryTable
               items={items}
               stats={stats}
@@ -103,20 +118,21 @@ export default function App() {
               onOpenMovementModal={handleOpenMovement}
               onOpenAddNewModal={() => setIsAddNewModalOpen(true)}
               onImportItems={handleImportItems}
+              onOpenExportModal={handleOpenExportModal}
             />
           </div>
         )}
 
         {/* TAB 3: BARCODE / QR GENERATOR */}
         {activeTab === 'generator' && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="border-b border-slate-800 pb-3">
-              <h2 className="text-xl font-bold text-white flex items-center gap-2">
+              <h2 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-emerald-400" />
-                <span>Печать Штрих-кодов и Маркировка Грузов</span>
+                <span>Печать Штрих-кодов и Маркировка</span>
               </h2>
               <p className="text-xs text-slate-400 mt-1">
-                Генерация 1D штрих-кодов (Code 128 / артикулов) и 2D QR-кодов для наклейки на коробки и упаковки.
+                Генерация 1D штрих-кодов и 2D QR-кодов для наклейки на коробки и посылки.
               </p>
             </div>
 
@@ -129,18 +145,18 @@ export default function App() {
 
         {/* TAB 4: OPERATION LOGS */}
         {activeTab === 'logs' && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <MovementHistoryView items={items} />
           </div>
         )}
       </main>
 
-      {/* Bottom Mobile Navigation (15% sticky cap, touch-friendly) */}
-      <div className="md:hidden sticky bottom-0 z-40 bg-slate-950/95 border-t border-slate-800 backdrop-blur-md px-3 py-2 flex items-center justify-around">
+      {/* Bottom Mobile Navigation (compact <=15% aggregate sticky cap, safe-area aware for iPhone 16/17/18 & Android) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-950/95 border-t border-slate-800 backdrop-blur-md px-1.5 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-around">
         <button
           onClick={() => setActiveTab('scanner')}
-          className={`flex flex-col items-center gap-1 p-1 text-[10px] font-medium transition-colors ${
-            activeTab === 'scanner' ? 'text-emerald-400 font-bold' : 'text-slate-400'
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[56px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+            activeTab === 'scanner' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
           }`}
         >
           <QrCode className="w-4 h-4" />
@@ -149,8 +165,8 @@ export default function App() {
 
         <button
           onClick={() => setActiveTab('inventory')}
-          className={`flex flex-col items-center gap-1 p-1 text-[10px] font-medium transition-colors ${
-            activeTab === 'inventory' ? 'text-emerald-400 font-bold' : 'text-slate-400'
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[56px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+            activeTab === 'inventory' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
           }`}
         >
           <Package className="w-4 h-4" />
@@ -158,17 +174,17 @@ export default function App() {
         </button>
 
         <button
-          onClick={handleDownloadExcel}
-          className="flex flex-col items-center gap-1 p-1 text-[10px] font-bold text-emerald-400"
+          onClick={() => handleOpenExportModal()}
+          className="flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[64px] px-2.5 rounded-xl text-[10px] font-bold text-slate-950 bg-emerald-400 active:scale-[0.97]"
         >
-          <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-          <span>Excel</span>
+          <FileSpreadsheet className="w-4 h-4" />
+          <span>WhatsApp</span>
         </button>
 
         <button
           onClick={() => setActiveTab('logs')}
-          className={`flex flex-col items-center gap-1 p-1 text-[10px] font-medium transition-colors ${
-            activeTab === 'logs' ? 'text-emerald-400 font-bold' : 'text-slate-400'
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[56px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+            activeTab === 'logs' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
           }`}
         >
           <History className="w-4 h-4" />
@@ -177,14 +193,14 @@ export default function App() {
 
         <button
           onClick={() => setActiveTab('generator')}
-          className={`flex flex-col items-center gap-1 p-1 text-[10px] font-medium transition-colors ${
-            activeTab === 'generator' ? 'text-emerald-400 font-bold' : 'text-slate-400'
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[52px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+            activeTab === 'generator' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
           }`}
         >
           <Sparkles className="w-4 h-4" />
           <span>Код</span>
         </button>
-      </div>
+      </nav>
 
       {/* Modals */}
       <MovementModal
@@ -203,20 +219,34 @@ export default function App() {
         onAdd={handleItemRegistered}
       />
 
-      {/* Footer */}
-      <footer className="border-t border-slate-900 bg-slate-950 py-5 px-6 text-center text-xs text-slate-500">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
+      <ExcelExportModal
+        isOpen={isExportModalOpen}
+        onClose={() => {
+          setIsExportModalOpen(false);
+          setExportSubset(null);
+        }}
+        items={exportSubset || items}
+        title={
+          exportSubset
+            ? `Выбрано (${exportSubset.length} шт.) — Excel и WhatsApp`
+            : 'Сохранить Excel и отправить в WhatsApp'
+        }
+      />
+
+      {/* Footer (Desktop only, phones use bottom bar) */}
+      <footer className="hidden md:block border-t border-slate-900 bg-slate-950 py-5 px-6 text-center text-xs text-slate-500">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Globe2 className="w-3.5 h-3.5 text-emerald-400" />
-            <span>КаргоСклад · Сканирование и учет товаров из США, Китая, РФ и других стран</span>
+            <span>КаргоСклад · Сканирование и учет товаров из Китая, США, РФ и других стран</span>
           </div>
           <div className="flex items-center gap-3">
             <button
-              onClick={handleDownloadExcel}
+              onClick={() => handleOpenExportModal()}
               className="text-emerald-400 hover:underline font-semibold flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Экспорт всей базы в Excel (.xlsx)</span>
+              <span>Сохранить в Excel (.xlsx) / Отправить в WhatsApp</span>
             </button>
           </div>
         </div>

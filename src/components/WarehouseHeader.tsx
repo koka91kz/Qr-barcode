@@ -5,9 +5,9 @@ import {
   Package,
   Sparkles,
   History,
-  Download,
   Barcode
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface WarehouseHeaderProps {
   activeTab: 'scanner' | 'inventory' | 'generator' | 'logs';
@@ -23,21 +23,21 @@ export const WarehouseHeader: React.FC<WarehouseHeaderProps> = ({
   totalItemsCount,
 }) => {
   return (
-    <header className="flex items-center justify-between gap-8 px-6 py-4 border-b border-slate-800 bg-slate-950/85 backdrop-blur-md sticky top-0 z-40">
+    <header className="flex items-center justify-between gap-2 sm:gap-8 px-3 sm:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 sm:py-3.5 border-b border-slate-800 bg-slate-950/90 backdrop-blur-md sticky top-0 z-40">
       {/* Zone 1: Single text element wordmark */}
-      <div className="flex items-center gap-2.5 shrink-0">
+      <div className="flex items-center gap-2 shrink-0">
         <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
           <Barcode className="w-4 h-4" />
         </div>
         <button
           onClick={() => setActiveTab('scanner')}
-          className="text-lg font-bold tracking-tight text-white hover:text-emerald-400 transition-colors whitespace-nowrap shrink-0 text-left cursor-pointer"
+          className="text-base sm:text-lg font-bold tracking-tight text-white hover:text-emerald-400 transition-colors whitespace-nowrap shrink-0 text-left cursor-pointer"
         >
           КаргоСклад
         </button>
       </div>
 
-      {/* Zone 2: Concise single-line nav links */}
+      {/* Zone 2: Concise single-line nav links (desktop/tablet) */}
       <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
         <button
           onClick={() => setActiveTab('scanner')}
@@ -88,14 +88,15 @@ export const WarehouseHeader: React.FC<WarehouseHeaderProps> = ({
         </button>
       </nav>
 
-      {/* Zone 3: 1 primary action */}
-      <div className="flex items-center gap-3 shrink-0">
+      {/* Zone 3: Install PWA + Primary action */}
+      <div className="flex items-center gap-2 shrink-0">
+        <PWAInstallButton />
         <button
           onClick={onDownloadExcel}
-          className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-xl transition-all shadow-md cursor-pointer whitespace-nowrap shrink-0 hover:scale-[1.02]"
+          className="flex items-center gap-1.5 px-3 sm:px-3.5 min-h-[40px] sm:min-h-[42px] text-xs font-bold text-slate-950 bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 rounded-xl transition-all shadow-md cursor-pointer whitespace-nowrap shrink-0"
         >
           <FileSpreadsheet className="w-3.5 h-3.5" />
-          <span>Скачать Excel (.xlsx)</span>
+          <span>Excel / WA</span>
         </button>
       </div>
     </header>

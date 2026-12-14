@@ -18,8 +18,8 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
 
   const [barcode, setBarcode] = useState('');
   const [name, setName] = useState('');
-  const [country, setCountry] = useState('США (Америка)');
-  const [flag, setFlag] = useState('🇺🇸');
+  const [country, setCountry] = useState('Китай');
+  const [flag, setFlag] = useState('🇨🇳');
   const [status, setStatus] = useState<ItemStatus>('inbound');
   const [quantity, setQuantity] = useState(1);
   const [weightKg, setWeightKg] = useState('');
@@ -77,18 +77,22 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl overflow-y-auto max-h-[90vh]">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+      <div className="bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 space-y-4 shadow-2xl overflow-y-auto max-h-[92dvh]">
+        {/* Mobile grab handle */}
+        <div className="w-10 h-1 rounded-full bg-slate-700 mx-auto -mt-1 sm:hidden" />
+
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div className="flex items-center gap-2">
-            <Package className="w-5 h-5 text-emerald-400" />
-            <h3 className="text-base font-bold text-white">
-              Добавить Товар / Посылку в Реестр
+          <div className="flex items-center gap-2 min-w-0">
+            <Package className="w-5 h-5 text-emerald-400 shrink-0" />
+            <h3 className="text-base font-bold text-white truncate">
+              Добавить Посылку в Реестр
             </h3>
           </div>
           <button
             onClick={onClose}
-            className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-slate-800/70 hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer shrink-0"
+            aria-label="Закрыть"
           >
             <X className="w-5 h-5" />
           </button>
@@ -103,8 +107,8 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
               type="text"
               value={barcode}
               onChange={(e) => handleBarcodeChange(e.target.value)}
-              placeholder="00123... (США), 690... (Китай), 460... (РФ) или трек"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+              placeholder="LP00... (Китай), 690..., 00123... или трек"
+              className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
             />
           </div>
 
@@ -119,7 +123,7 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Смартфон, одежда, автозапчасти..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
 
@@ -134,7 +138,7 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                   setCountry(e.target.value);
                   if (sel) setFlag(sel.flag);
                 }}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               >
                 {Object.values(KNOWN_COUNTRIES).map((c, i) => (
                   <option key={i} value={c.name}>
@@ -145,13 +149,13 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-slate-300 font-medium mb-1">Статус движения:</label>
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value as any)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               >
                 <option value="inbound">📥 Приход (Поступил)</option>
                 <option value="in_stock">📦 На Складе</option>
@@ -169,12 +173,12 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 value={recipient}
                 onChange={(e) => setRecipient(e.target.value)}
                 placeholder="ФИО клиента"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-3 gap-2.5">
             <div>
               <label className="block text-slate-400 mb-1">Кол-во (шт):</label>
               <input
@@ -182,7 +186,7 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 min="1"
                 value={quantity}
                 onChange={(e) => setQuantity(Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
@@ -193,7 +197,7 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 value={weightKg}
                 onChange={(e) => setWeightKg(e.target.value)}
                 placeholder="0.0"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
@@ -203,12 +207,12 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
                 placeholder="0"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-slate-400 mb-1">Место на складе:</label>
               <input
@@ -216,7 +220,7 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 value={warehouseLocation}
                 onChange={(e) => setWarehouseLocation(e.target.value)}
                 placeholder="Стеллаж A-01"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
@@ -226,22 +230,22 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Партия, проверка"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl cursor-pointer"
+              className="min-h-[44px] px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl cursor-pointer"
             >
               Отмена
             </button>
             <button
               type="submit"
-              className="px-5 py-2 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold rounded-xl cursor-pointer flex items-center gap-1.5 shadow-md"
+              className="min-h-[48px] px-5 py-2.5 bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 font-bold rounded-xl cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
             >
               <Plus className="w-4 h-4" />
               <span>Добавить в базу</span>

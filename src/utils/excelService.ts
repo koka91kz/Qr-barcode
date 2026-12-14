@@ -8,14 +8,36 @@ export const STATUS_LABELS: Record<ItemStatus, string> = {
   delivered: 'Отдал (Вручен клиенту)',
 };
 
-export function exportInventoryToExcel(
-  items: InventoryItem[],
-  fileNamePrefix: string = 'Sklad_Import_Tovar'
-) {
-  // Create workbook
+export interface SaveLocationResult {
+  success: boolean;
+  method: 'folder_picker' | 'browser_download';
+  fileName: string;
+  locationDescription: string;
+}
+
+export function detectDeviceDownloadFolder(): {
+  device: string;
+  folderPath: string;
+  hint: string;
+} {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  if (/iPhone|iPad|iPod/i.test(ua)) {
+    return {
+      device: 'iPhone / iPad',
+      folderPath: 'Приложение «Файлы» → Загрузки',
+      hint: 'Откройте на iPhone синюю иконку «Файлы» (Files) → вкладка «Обзор» → папка «Загрузки».',
+    };
+  }
+  return {
+    device: 'Телефон (Android / Смартфон)',
+    folderPath: 'Мои файлы → Загрузки (Download)',
+    hint: 'Откройте приложение «Мои файлы» или «Файлы» на телефоне → папка «Загрузки» (Download).',
+  };
+}
+
+export function buildExcelWorkbook(items: InventoryItem[]): XLSX.WorkBook {
   const workbook = XLSX.utils.book_new();
 
-  // Helper to format item row for Excel
   const formatItemForExcel = (item: InventoryItem, index: number) => ({
     '№': index + 1,
     'Штрих-код / Трек-номер': item.barcode,
@@ -33,13 +55,13 @@ export function exportInventoryToExcel(
     'Примечание / Заметки': item.notes || '',
   });
 
-  // 1. Sheet 1: Все товары (Сводный реестр)
+  // 1. Sheet 1: Все товары
   const allRows = items.map((item, idx) => formatItemForExcel(item, idx));
   const allSheet = XLSX.utils.json_to_sheet(allRows);
   setSheetColumnWidths(allSheet);
   XLSX.utils.book_append_sheet(workbook, allSheet, 'Все Товары');
 
-  // 2. Sheet 2: Приход (Поступление из-за рубежа)
+  // 2. Sheet 2: Приход
   const inboundItems = items.filter((i) => i.status === 'inbound');
   if (inboundItems.length > 0) {
     const inboundRows = inboundItems.map((item, idx) => formatItemForExcel(item, idx));
@@ -48,7 +70,7 @@ export function exportInventoryToExcel(
     XLSX.utils.book_append_sheet(workbook, inboundSheet, 'Приход (Новые)');
   }
 
-  // 3. Sheet 3: На Складе (Остатки)
+  // 3. Sheet 3: На Складе
   const stockItems = items.filter((i) => i.status === 'in_stock');
   if (stockItems.length > 0) {
     const stockRows = stockItems.map((item, idx) => formatItemForExcel(item, idx));
@@ -57,7 +79,7 @@ export function exportInventoryToExcel(
     XLSX.utils.book_append_sheet(workbook, stockSheet, 'На Складе (Остатки)');
   }
 
-  // 4. Sheet 4: Выход и Отдал (Журнал выдачи)
+  // 4. Sheet 4: Выход и Отдал
   const deliveredItems = items.filter((i) => i.status === 'delivered' || i.status === 'dispatched');
   if (deliveredItems.length > 0) {
     const deliveredRows = deliveredItems.map((item, idx) => formatItemForExcel(item, idx));
@@ -66,13 +88,181 @@ export function exportInventoryToExcel(
     XLSX.utils.book_append_sheet(workbook, deliveredSheet, 'Выход и Отдал');
   }
 
-  // Generate file name with current date
-  const now = new Date();
-  const dateStr = now.toISOString().slice(0, 10);
-  const fullFileName = `${fileNamePrefix}_${dateStr}.xlsx`;
+  return workbook;
+}
 
-  // Write and trigger download on both mobile & desktop
-  XLSX.writeFile(workbook, fullFileName, { compression: true });
+export function createExcelBlob(items: InventoryItem[]): Blob {
+  const workbook = buildExcelWorkbook(items);
+  const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  return new Blob([wbout], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+export function exportInventoryToExcel(
+  items: InventoryItem[],
+  fileNamePrefix: string = 'Sklad_Import_Tovar'
+): string {
+  const workbook = buildExcelWorkbook(items);
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const fullFileName = fileNamePrefix.endsWith('.xlsx')
+    ? fileNamePrefix
+    : `${fileNamePrefix}_${dateStr}.xlsx`;
+
+  try {
+    XLSX.writeFile(workbook, fullFileName, { compression: true });
+  } catch {
+    const blob = createExcelBlob(items);
+    triggerBlobDownload(blob, fullFileName);
+  }
+  return fullFileName;
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/**
+ * Lets user pick exact folder/location via File System Access API (when supported),
+ * or falls back cleanly to browser's Downloads folder.
+ */
+export async function saveExcelChoosingLocation(
+  items: InventoryItem[],
+  customFileName: string
+): Promise<SaveLocationResult> {
+  const cleanName = customFileName.trim().endsWith('.xlsx')
+    ? customFileName.trim()
+    : `${customFileName.trim() || 'Sklad_Tovary'}.xlsx`;
+
+  const blob = createExcelBlob(items);
+  const deviceInfo = detectDeviceDownloadFolder();
+
+  // Try native Save File Picker (Desktop Chrome / Edge / Opera outside restricted frames)
+  if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+    try {
+      const handle = await (window as any).showSaveFilePicker({
+        suggestedName: cleanName,
+        types: [
+          {
+            description: 'Файл Excel (.xlsx)',
+            accept: {
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+            },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+
+      return {
+        success: true,
+        method: 'folder_picker',
+        fileName: handle.name || cleanName,
+        locationDescription: `Сохранено в выбранную вами папку под именем "${handle.name || cleanName}"`,
+      };
+    } catch (err: any) {
+      // If user explicitly cancelled the Save As dialog
+      if (err?.name === 'AbortError') {
+        return {
+          success: false,
+          method: 'folder_picker',
+          fileName: cleanName,
+          locationDescription: 'Выбор папки отменён пользователем.',
+        };
+      }
+      // SecurityError inside iframe -> fall back to browser download
+    }
+  }
+
+  // Standard download into Downloads folder
+  triggerBlobDownload(blob, cleanName);
+  return {
+    success: true,
+    method: 'browser_download',
+    fileName: cleanName,
+    locationDescription: `${deviceInfo.folderPath} (${cleanName})`,
+  };
+}
+
+// Mobile Web Share API helper (attaches actual .xlsx file directly to WhatsApp / Telegram)
+export async function shareExcelFileMobile(
+  items: InventoryItem[],
+  customFileName: string = 'Sklad_Import'
+): Promise<{ shared: boolean; reason?: string }> {
+  try {
+    const cleanName = customFileName.trim().endsWith('.xlsx')
+      ? customFileName.trim()
+      : `${customFileName.trim()}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+
+    const blob = createExcelBlob(items);
+    const file = new File([blob], cleanName, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+
+    if (typeof navigator !== 'undefined' && navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: 'Складской реестр штрих-кодов (Excel)',
+        text: `Реестр товаров (${items.length} поз.) — прикреплено в формате Excel (.xlsx)`,
+        files: [file],
+      });
+      return { shared: true };
+    }
+    return { shared: false, reason: 'not_supported' };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return { shared: false, reason: 'cancelled' };
+    }
+    return { shared: false, reason: 'error' };
+  }
+}
+
+export function buildWhatsAppReportText(items: InventoryItem[]): string {
+  const dateStr = new Date().toLocaleDateString('ru-RU');
+  const lines: string[] = [
+    `📦 *Реестр посылок и штрих-кодов (${dateStr})*`,
+    `Всего позиций: ${items.length}`,
+    '',
+  ];
+
+  const maxToInclude = 25;
+  items.slice(0, maxToInclude).forEach((item, idx) => {
+    const statusShort =
+      item.status === 'inbound'
+        ? '📥 Приход'
+        : item.status === 'in_stock'
+        ? '📦 На складе'
+        : item.status === 'dispatched'
+        ? '📤 Выход'
+        : '🤝 Отдал';
+
+    const recipientPart = item.recipient ? ` | Получатель: *${item.recipient}*` : '';
+    lines.push(
+      `${idx + 1}. ${item.flag} *${item.barcode}* — ${item.name} (${item.quantity} шт.) [${statusShort}]${recipientPart}`
+    );
+  });
+
+  if (items.length > maxToInclude) {
+    lines.push('');
+    lines.push(`...и ещё ${items.length - maxToInclude} поз. (полный список в Excel файле).`);
+  }
+
+  return lines.join('\n');
+}
+
+export function buildWhatsAppUrl(items: InventoryItem[], phoneNumber?: string): string {
+  const text = buildWhatsAppReportText(items);
+  const cleanPhone = (phoneNumber || '').replace(/[^\d]/g, '');
+  const base = cleanPhone ? `https://wa.me/${cleanPhone}` : 'https://wa.me/';
+  return `${base}?text=${encodeURIComponent(text)}`;
 }
 
 function setSheetColumnWidths(sheet: XLSX.WorkSheet) {

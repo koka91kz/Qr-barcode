@@ -5,27 +5,91 @@ const STORAGE_KEY = 'cargo_inventory_items_v2';
 
 const INITIAL_DEMO_ITEMS: InventoryItem[] = [
   {
-    id: 'item_1',
-    barcode: '001234567890',
-    name: 'Электроника Apple iPhone 15 Pro Max',
-    country: 'США (Америка)',
-    countryCode: 'US',
-    flag: '🇺🇸',
-    status: 'in_stock',
-    quantity: 5,
-    weightKg: 1.2,
-    price: 98000,
+    id: 'item_cn_1',
+    barcode: 'LP005829183719CN',
+    name: 'Электроника и Смартфон (AliExpress Cainiao)',
+    country: 'Китай',
+    countryCode: 'CN',
+    flag: '🇨🇳',
+    status: 'inbound',
+    quantity: 1,
+    weightKg: 0.45,
+    price: 18500,
     currency: 'RUB',
-    inboundDate: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
-    warehouseLocation: 'Стеллаж A-04',
-    notes: 'Партия из Майами, проверено, оригинальная пломба',
+    inboundDate: new Date().toISOString(),
+    recipient: 'IVANOV IVAN (Иванов Иван)',
+    warehouseLocation: 'Зона приемки Китая',
+    notes: 'Шэньчжэнь Cainiao Global, получатель распознан с накладной',
     history: [
       {
-        id: 'h1',
-        timestamp: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+        id: 'h_cn_1',
+        timestamp: new Date().toISOString(),
         action: 'arrival',
-        statusLabel: 'Приход из США (Америка)',
-        quantity: 5,
+        statusLabel: 'Приход из Китая (Получатель: IVANOV IVAN)',
+        quantity: 1,
+        recipient: 'IVANOV IVAN (Иванов Иван)',
+      },
+    ],
+  },
+  {
+    id: 'item_cn_2',
+    barcode: 'YT24091827364',
+    name: 'Текстиль и Одежда (YunExpress Карго)',
+    country: 'Китай',
+    countryCode: 'CN',
+    flag: '🇨🇳',
+    status: 'in_stock',
+    quantity: 3,
+    weightKg: 2.1,
+    price: 8200,
+    currency: 'RUB',
+    inboundDate: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
+    recipient: 'PETROVA ELENA (Петрова Елена)',
+    warehouseLocation: 'Стеллаж B-02',
+    notes: 'Гуанчжоу авиа, получатель распознан с посылки',
+    history: [
+      {
+        id: 'h_cn_2',
+        timestamp: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
+        action: 'arrival',
+        statusLabel: 'Принят на склад (Получатель: PETROVA ELENA)',
+        quantity: 3,
+        recipient: 'PETROVA ELENA (Петрова Елена)',
+      },
+    ],
+  },
+  {
+    id: 'item_cn_3',
+    barcode: 'SF1482930182',
+    name: 'DJI Mini Квадрокоптер и аксессуары (SF Express)',
+    country: 'Китай',
+    countryCode: 'CN',
+    flag: '🇨🇳',
+    status: 'delivered',
+    quantity: 1,
+    weightKg: 1.8,
+    price: 42000,
+    currency: 'RUB',
+    inboundDate: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
+    outboundDate: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
+    recipient: 'SMIRNOV ALEKSEY (Смирнов Алексей)',
+    warehouseLocation: 'Выдано',
+    notes: 'Иу карго, успешно вручено клиенту',
+    history: [
+      {
+        id: 'h_cn_3a',
+        timestamp: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
+        action: 'arrival',
+        statusLabel: 'Приход из Китая',
+        quantity: 1,
+      },
+      {
+        id: 'h_cn_3b',
+        timestamp: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
+        action: 'handed_over',
+        statusLabel: 'Отдал клиенту SMIRNOV ALEKSEY',
+        quantity: 1,
+        recipient: 'SMIRNOV ALEKSEY (Смирнов Алексей)',
       },
     ],
   },
@@ -217,19 +281,33 @@ export function calculateInventoryStats(items: InventoryItem[]): InventoryStats 
   };
 }
 
+let sharedAudioCtx: AudioContext | null = null;
+
 export function playScanBeep() {
   try {
-    const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(45);
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+
+    const osc = sharedAudioCtx.createOscillator();
+    const gain = sharedAudioCtx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(1750, audioCtx.currentTime); // Crisp scanner high beep
-    gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.12);
+    osc.frequency.setValueAtTime(1750, sharedAudioCtx.currentTime);
+    gain.gain.setValueAtTime(0.2, sharedAudioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, sharedAudioCtx.currentTime + 0.12);
     osc.connect(gain);
-    gain.connect(audioCtx.destination);
+    gain.connect(sharedAudioCtx.destination);
     osc.start();
-    osc.stop(audioCtx.currentTime + 0.12);
+    osc.stop(sharedAudioCtx.currentTime + 0.12);
   } catch {
     // ignore if audio not supported
   }
