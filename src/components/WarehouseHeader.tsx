@@ -8,12 +8,17 @@ import {
   Barcode
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AppUpdateButton } from './AppUpdateButton';
 
 interface WarehouseHeaderProps {
   activeTab: 'scanner' | 'inventory' | 'generator' | 'logs';
   setActiveTab: (tab: 'scanner' | 'inventory' | 'generator' | 'logs') => void;
   onDownloadExcel: () => void;
   totalItemsCount: number;
+  hasAppUpdate: boolean;
+  isCheckingUpdate: boolean;
+  isDownloadingUpdate: boolean;
+  onOpenUpdateModal: () => void;
 }
 
 export const WarehouseHeader: React.FC<WarehouseHeaderProps> = ({
@@ -21,6 +26,10 @@ export const WarehouseHeader: React.FC<WarehouseHeaderProps> = ({
   setActiveTab,
   onDownloadExcel,
   totalItemsCount,
+  hasAppUpdate,
+  isCheckingUpdate,
+  isDownloadingUpdate,
+  onOpenUpdateModal,
 }) => {
   return (
     <header className="flex items-center justify-between gap-2 sm:gap-8 px-3 sm:px-6 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 sm:py-3.5 border-b border-slate-800 bg-slate-950/90 backdrop-blur-md sticky top-0 z-40">
@@ -88,8 +97,14 @@ export const WarehouseHeader: React.FC<WarehouseHeaderProps> = ({
         </button>
       </nav>
 
-      {/* Zone 3: Install PWA + Primary action */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Zone 3: Update + Install PWA + Primary action */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <AppUpdateButton
+          hasUpdate={hasAppUpdate}
+          isChecking={isCheckingUpdate}
+          isDownloading={isDownloadingUpdate}
+          onClick={onOpenUpdateModal}
+        />
         <PWAInstallButton />
         <button
           onClick={onDownloadExcel}

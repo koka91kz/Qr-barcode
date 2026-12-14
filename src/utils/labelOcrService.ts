@@ -9,11 +9,13 @@ export interface ParsedShippingLabel {
   logisticsProvider?: string;
 }
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
 export async function parseShippingLabelFromImage(
   imageBase64: string
 ): Promise<ParsedShippingLabel | null> {
   try {
-    const res = await fetch('/api/parse-shipping-label', {
+    const res = await fetch(`${API_BASE}/api/parse-shipping-label`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ imageBase64 }),
@@ -37,7 +39,7 @@ export async function parseShippingLabelFromText(
   labelText: string
 ): Promise<ParsedShippingLabel> {
   try {
-    const res = await fetch('/api/parse-shipping-label', {
+    const res = await fetch(`${API_BASE}/api/parse-shipping-label`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ labelText }),

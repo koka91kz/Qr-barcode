@@ -26,9 +26,14 @@ import {
   FileSpreadsheet,
   Globe2,
   Download,
-  WifiOff
+  WifiOff,
+  CheckCircle2,
+  X
 } from 'lucide-react';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useAppUpdate } from './hooks/useAppUpdate';
+import { AppUpdateModal } from './components/AppUpdateModal';
+import { formatDateTimeRu } from './utils/appUpdateService';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'scanner' | 'inventory' | 'generator' | 'logs'>('scanner');
@@ -77,6 +82,28 @@ export default function App() {
   };
 
   const isOnline = useOnlineStatus();
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const {
+    localInfo,
+    appliedUpdate,
+    serverInfo,
+    hasUpdate,
+    isChecking,
+    isDownloading,
+    downloadProgress,
+    downloadStage,
+    lastCheckedAt,
+    checkMessage,
+    justUpdatedNotice,
+    checkForUpdates,
+    startDownloadUpdate,
+    dismissJustUpdatedNotice,
+  } = useAppUpdate();
+
+  const handleOpenUpdateModal = () => {
+    setIsUpdateModalOpen(true);
+    void checkForUpdates(true);
+  };
 
   return (
     <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col selection:bg-emerald-500 selection:text-slate-950">
@@ -86,12 +113,81 @@ export default function App() {
         setActiveTab={setActiveTab}
         onDownloadExcel={() => handleOpenExportModal()}
         totalItemsCount={items.length}
+        hasAppUpdate={hasUpdate}
+        isCheckingUpdate={isChecking}
+        isDownloadingUpdate={isDownloading}
+        onOpenUpdateModal={handleOpenUpdateModal}
       />
 
       {!isOnline && (
         <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-200 flex items-center justify-center gap-2 text-center">
           <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-400" />
           <span>Офлайн-режим: сканер и база товаров работают локально на телефоне</span>
+        </div>
+      )}
+
+      {hasUpdate && isOnline && (
+        <div className="bg-emerald-500/15 border-b border-emerald-500/35 px-3 sm:px-6 py-2.5">
+          <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+            <div className="text-xs text-emerald-100 space-y-0.5">
+              <div className="font-bold flex items-center gap-1.5 text-emerald-300">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Доступно обновление ({formatDateTimeRu(serverInfo?.builtAt || new Date().toISOString())})
+                </span>
+              </div>
+              {serverInfo?.changes?.[0] && (
+                <div className="text-[11px] text-emerald-200/90">
+                  Обновлено: {serverInfo.changes.map((c) => c.title).slice(0, 2).join(', ')}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <button
+                onClick={() => setIsUpdateModalOpen(true)}
+                className="min-h-[38px] px-3 rounded-xl border border-emerald-500/40 text-emerald-200 text-xs font-semibold hover:bg-emerald-500/15 cursor-pointer"
+              >
+                Что нового
+              </button>
+              <button
+                onClick={() => void startDownloadUpdate()}
+                disabled={isDownloading}
+                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-bold active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {isDownloading ? `Скачивание ${downloadProgress}%` : 'Скачать обновление'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!hasUpdate && justUpdatedNotice && (
+        <div className="bg-sky-500/10 border-b border-sky-500/30 px-3 sm:px-6 py-2">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 text-xs text-sky-200">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>
+                Обновление установлено ({formatDateTimeRu(justUpdatedNotice.appliedAt)}):{' '}
+                <button
+                  onClick={() => setIsUpdateModalOpen(true)}
+                  className="underline text-emerald-300 font-semibold cursor-pointer"
+                >
+                  посмотреть что обновилось
+                </button>
+              </span>
+            </div>
+            <button
+              onClick={dismissJustUpdatedNotice}
+              className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              aria-label="Скрыть уведомление"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -231,6 +327,23 @@ export default function App() {
             ? `Выбрано (${exportSubset.length} шт.) — Excel и WhatsApp`
             : 'Сохранить Excel и отправить в WhatsApp'
         }
+      />
+
+      <AppUpdateModal
+        isOpen={isUpdateModalOpen}
+        onClose={() => setIsUpdateModalOpen(false)}
+        localInfo={localInfo}
+        appliedUpdate={appliedUpdate}
+        serverInfo={serverInfo}
+        hasUpdate={hasUpdate}
+        isChecking={isChecking}
+        isDownloading={isDownloading}
+        downloadProgress={downloadProgress}
+        downloadStage={downloadStage}
+        lastCheckedAt={lastCheckedAt}
+        checkMessage={checkMessage}
+        onCheckNow={() => void checkForUpdates(true)}
+        onDownloadUpdate={() => void startDownloadUpdate()}
       />
 
       {/* Footer (Desktop only, phones use bottom bar) */}

@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
@@ -15,6 +16,17 @@ const app = express();
 const PORT = 3000;
 
 app.use(express.json({ limit: '10mb' }));
+
+app.use('/api', (req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
 
 // Initialize Gemini client if key is present
 const apiKey = process.env.GEMINI_API_KEY;
@@ -742,8 +754,112 @@ app.post('/api/parse-shipping-label', async (req, res) => {
   }
 });
 
+// 5. API: Current App Build Version (for instant OTA update checks on iPhone & Android)
+interface AppChangeEntry {
+  title: string;
+  updatedAt: string;
+}
+
+function mapFileToRussianChange(relPath: string): string {
+  const p = relPath.replace(/\\/g, '/');
+  if (p.includes('CargoScanner')) return 'Сканер камеры, штрих-кодов и фото посылок';
+  if (p.includes('universalBarcodeDetector')) return 'Движок распознавания кодов для iPhone и Android';
+  if (p.includes('labelOcrService')) return 'AI-определение получателя на накладных из Китая';
+  if (p.includes('InventoryTable')) return 'Складской реестр и статусы посылок';
+  if (p.includes('excelService') || p.includes('ExcelExportModal')) return 'Экспорт в Excel (.xlsx) и отправка в WhatsApp';
+  if (p.includes('QrGenerator')) return 'Печать штрих-кодов и QR-этикеток';
+  if (p.includes('MovementModal') || p.includes('MovementHistoryView') || p.includes('AddNewItemModal')) return 'Учёт прихода, расхода и история движения';
+  if (p.includes('PWAInstall') || p.includes('usePWAInstall')) return 'Установка на экран iPhone и Android';
+  if (p.includes('AppUpdate') || p.includes('appUpdateService') || p.includes('useAppUpdate')) return 'Кнопка и центр обновлений приложения';
+  if (p.includes('WarehouseHeader') || p.includes('App.tsx') || p.includes('index.css') || p.includes('index.html')) return 'Интерфейс и мобильная навигация';
+  if (p.includes('inventoryStorage')) return 'Локальное хранение базы и звуковой сигнал';
+  if (p.includes('server.ts')) return 'Серверная часть и обработка накладных';
+  return 'Обновление компонентов приложения';
+}
+
+function collectServerAppChanges(): { latestMtimeMs: number; changes: AppChangeEntry[] } {
+  const targets = [
+    path.resolve(__dirname, 'src'),
+    path.resolve(__dirname, 'index.html'),
+    path.resolve(__dirname, 'server.ts'),
+  ];
+  const files: Array<{ rel: string; mtimeMs: number }> = [];
+
+  const walk = (target: string) => {
+    try {
+      if (!fs.existsSync(target)) return;
+      const stat = fs.statSync(target);
+      if (stat.isDirectory()) {
+        for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
+          walk(path.join(target, entry.name));
+        }
+      } else {
+        files.push({ rel: path.relative(__dirname, target), mtimeMs: stat.mtimeMs });
+      }
+    } catch {
+      // ignore fs read errors
+    }
+  };
+
+  targets.forEach(walk);
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  const latestMtimeMs = files[0]?.mtimeMs || Date.now();
+  const seen = new Set<string>();
+  const changes: AppChangeEntry[] = [];
+
+  for (const f of files) {
+    const title = mapFileToRussianChange(f.rel);
+    if (!seen.has(title)) {
+      seen.add(title);
+      changes.push({
+        title,
+        updatedAt: new Date(f.mtimeMs).toISOString(),
+      });
+    }
+    if (changes.length >= 5) break;
+  }
+
+  return { latestMtimeMs, changes };
+}
+
+app.get('/api/app-version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  const distVersionPath = path.resolve(__dirname, 'dist', 'app-version.json');
+  if (process.env.NODE_ENV === 'production' && fs.existsSync(distVersionPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(distVersionPath, 'utf8'));
+      res.json({
+        success: true,
+        buildId: parsed.buildId || 'prod',
+        builtAt: parsed.builtAt || new Date().toISOString(),
+        changes: Array.isArray(parsed.changes) ? parsed.changes : [],
+        mode: 'production',
+      });
+      return;
+    } catch {
+      // fallback below
+    }
+  }
+
+  const { latestMtimeMs, changes } = collectServerAppChanges();
+
+  res.json({
+    success: true,
+    buildId: `dev-${Math.floor(latestMtimeMs)}`,
+    builtAt: new Date(latestMtimeMs).toISOString(),
+    changes,
+    mode: 'development',
+  });
+});
+
 // Configure Vite or Static files
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(
@@ -751,24 +867,32 @@ async function startServer() {
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-          } else if (filePath.endsWith('sw.js')) {
-            res.setHeader('Cache-Control', 'no-cache');
+          } else if (
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('.html') ||
+            filePath.endsWith('app-version.json')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           }
         },
       })
     );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[QR-Guard] Server running on http://0.0.0.0:${PORT}`);
   });
 }

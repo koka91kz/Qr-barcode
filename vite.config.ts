@@ -5,8 +5,73 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+export interface BuildChangeEntry {
+  title: string;
+  updatedAt: string;
+}
+
+function mapFileToRussianChange(relPath: string): string {
+  const p = relPath.replace(/\\/g, '/');
+  if (p.includes('CargoScanner')) return 'Сканер камеры, штрих-кодов и фото посылок';
+  if (p.includes('universalBarcodeDetector')) return 'Движок распознавания кодов для iPhone и Android';
+  if (p.includes('labelOcrService')) return 'AI-определение получателя на накладных из Китая';
+  if (p.includes('InventoryTable')) return 'Складской реестр и статусы посылок';
+  if (p.includes('excelService') || p.includes('ExcelExportModal')) return 'Экспорт в Excel (.xlsx) и отправка в WhatsApp';
+  if (p.includes('QrGenerator')) return 'Печать штрих-кодов и QR-этикеток';
+  if (p.includes('MovementModal') || p.includes('MovementHistoryView') || p.includes('AddNewItemModal')) return 'Учёт прихода, расхода и история движения';
+  if (p.includes('PWAInstall') || p.includes('usePWAInstall')) return 'Установка на экран iPhone и Android';
+  if (p.includes('AppUpdate') || p.includes('appUpdateService') || p.includes('useAppUpdate')) return 'Кнопка и центр обновлений приложения';
+  if (p.includes('WarehouseHeader') || p.includes('App.tsx') || p.includes('index.css') || p.includes('index.html')) return 'Интерфейс и мобильная навигация';
+  if (p.includes('inventoryStorage')) return 'Локальное хранение базы и звуковой сигнал';
+  return 'Обновление компонентов приложения';
+}
+
+function collectRecentChanges(rootDir: string): BuildChangeEntry[] {
+  const targets = [path.join(rootDir, 'src'), path.join(rootDir, 'index.html')];
+  const rawFiles: Array<{ rel: string; mtimeMs: number }> = [];
+
+  const walk = (target: string) => {
+    if (!fs.existsSync(target)) return;
+    const stat = fs.statSync(target);
+    if (stat.isDirectory()) {
+      for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
+        walk(path.join(target, entry.name));
+      }
+    } else {
+      rawFiles.push({ rel: path.relative(rootDir, target), mtimeMs: stat.mtimeMs });
+    }
+  };
+
+  targets.forEach(walk);
+  rawFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  const seen = new Set<string>();
+  const result: BuildChangeEntry[] = [];
+  for (const item of rawFiles) {
+    const title = mapFileToRussianChange(item.rel);
+    if (!seen.has(title)) {
+      seen.add(title);
+      result.push({
+        title,
+        updatedAt: new Date(item.mtimeMs).toISOString(),
+      });
+    }
+    if (result.length >= 5) break;
+  }
+  return result;
+}
+
 export default defineConfig(() => {
+  const appBuildId = Date.now().toString(36);
+  const appBuiltAt = new Date().toISOString();
+  const appBuildChanges = collectRecentChanges(__dirname);
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+      __APP_BUILT_AT__: JSON.stringify(appBuiltAt),
+      __APP_BUILD_CHANGES__: JSON.stringify(appBuildChanges),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -85,6 +150,25 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'write-app-version',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'app-version.json'),
+              JSON.stringify(
+                { buildId: appBuildId, builtAt: appBuiltAt, changes: appBuildChanges },
+                null,
+                2
+              ),
+              'utf8'
+            );
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

@@ -1,10 +1,8 @@
-import {createRoot} from 'react-dom/client';
-import {registerSW} from 'virtual:pwa-register';
+import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { initAppServiceWorker } from './utils/appUpdateService';
 
-if ('serviceWorker' in navigator) {
-  registerSW({immediate: true});
-}
+initAppServiceWorker();
 
 createRoot(document.getElementById('root')!).render(<App />);
