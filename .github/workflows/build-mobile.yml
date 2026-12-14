@@ -20,7 +20,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -29,7 +28,7 @@ jobs:
           java-version: '21'
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web bundle for mobile
         env:
@@ -38,32 +37,31 @@ jobs:
 
       - name: Setup Capacitor Android
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/android
           npx cap add android
           npx cap sync android
 
       - name: Add Camera & Hardware Permissions to AndroidManifest
         run: |
-          python3 - <<'EOF'
-          from pathlib import Path
-          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
-          text = manifest_path.read_text(encoding="utf-8")
-          perms = [
-              'android.permission.CAMERA',
-              'android.permission.VIBRATE',
-              'android.permission.FLASHLIGHT',
-              'android.permission.READ_MEDIA_IMAGES',
-              'android.permission.INTERNET',
-          ]
-          inserts = []
-          for p in perms:
-              if p not in text:
-                  inserts.append(f'    <uses-permission android:name="{p}" />')
-          if inserts:
-              block = "\n".join(inserts) + "\n    <application"
-              text = text.replace("<application", block, 1)
-              manifest_path.write_text(text, encoding="utf-8")
-          EOF
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let text = fs.readFileSync(p, "utf8");
+            const perms = [
+              "android.permission.CAMERA",
+              "android.permission.VIBRATE",
+              "android.permission.FLASHLIGHT",
+              "android.permission.READ_MEDIA_IMAGES",
+              "android.permission.INTERNET"
+            ];
+            const inserts = perms
+              .filter(perm => !text.includes(perm))
+              .map(perm => `    <uses-permission android:name="${perm}" />`);
+            if (inserts.length) {
+              text = text.replace("<application", inserts.join("\n") + "\n    <application");
+              fs.writeFileSync(p, text, "utf8");
+            }
+          '
 
       - name: Build Debug APK
         run: |
@@ -93,10 +91,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web bundle for mobile
         env:
@@ -105,7 +102,7 @@ jobs:
 
       - name: Setup Capacitor iOS
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/ios
+          npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/ios
           npx cap add ios
           npx cap sync ios
           if [ -f "ios/App/Podfile" ] && [ ! -d "ios/App/App.xcworkspace" ]; then
@@ -137,6 +134,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
             -derivedDataPath build/DerivedData \
             archive -archivePath build/App.xcarchive
 
