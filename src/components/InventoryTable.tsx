@@ -547,7 +547,33 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                   </div>
 
                   {/* Touch Action Buttons (>= 44px height) */}
-                  <div className="flex items-center gap-2 pt-0.5">
+                  <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                    <a
+                      href={(() => {
+                        let ph = '';
+                        const m = (item.recipient || '').match(/(\+?7|8)?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/);
+                        if (m) ph = m[0].replace(/[^\d]/g, '');
+                        if (ph.length === 11 && ph.startsWith('8')) ph = `7${ph.slice(1)}`;
+                        const st =
+                          item.status === 'inbound'
+                            ? 'поступила на склад (Приход)'
+                            : item.status === 'in_stock'
+                            ? 'находится на складе'
+                            : item.status === 'dispatched'
+                            ? 'отгружена в путь'
+                            : 'вручена получателю';
+                        const cleanName = (item.recipient || 'Клиент').replace(/\s*\(.*?\)\s*/g, '').trim();
+                        const txt = `Здравствуйте, ${cleanName}! Ваша посылка (трек: ${item.barcode}, кол-во: ${item.quantity} шт.) ${st}.`;
+                        return ph ? `https://wa.me/${ph}?text=${encodeURIComponent(txt)}` : `https://wa.me/?text=${encodeURIComponent(txt)}`;
+                      })()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 min-h-[44px] bg-[#25D366]/20 active:scale-[0.98] hover:bg-[#25D366]/30 text-[#25D366] border border-[#25D366]/40 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>WhatsApp</span>
+                    </a>
+
                     {item.status !== 'delivered' && (
                       <button
                         onClick={() => handleQuickHandover(item)}
@@ -560,7 +586,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
 
                     <button
                       onClick={() => onOpenMovementModal(item)}
-                      className="flex-1 min-h-[44px] bg-slate-800 active:scale-[0.98] hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] px-3 bg-slate-800 active:scale-[0.98] hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <Edit3 className="w-4 h-4" />
                       <span>Изменить</span>

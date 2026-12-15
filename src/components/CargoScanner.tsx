@@ -19,7 +19,8 @@ import {
   Layers,
   ZoomIn,
   ScanText,
-  User
+  User,
+  MessageCircle
 } from 'lucide-react';
 import { InventoryItem, ItemStatus } from '../types/inventory';
 import { detectCountryFromBarcode } from '../utils/barcodeCountryDetector';
@@ -35,6 +36,12 @@ import {
 interface CargoScannerProps {
   onItemRegistered: (item: InventoryItem) => void;
   onOpenExcelExport: () => void;
+}
+
+interface LastSavedPayload {
+  text: string;
+  waLink: string;
+  recipient: string;
 }
 
 export const CargoScanner: React.FC<CargoScannerProps> = ({
@@ -88,7 +95,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
   const [warehouseLocation, setWarehouseLocation] = useState('Стеллаж A-01');
   const [notes, setNotes] = useState('');
 
-  const [lastSavedMessage, setLastSavedMessage] = useState<string | null>(null);
+  const [lastSavedMessage, setLastSavedMessage] = useState<string | LastSavedPayload | null>(null);
   const [ocrError, setOcrError] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -412,6 +419,14 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     const isDelivered = status === 'delivered';
     const finalRecipient = recipient.trim() || (isDelivered ? 'Клиент' : '');
 
+    // Extract phone if present in recipient string (e.g. "Иванов (+7 916...)" or "87073512073")
+    let extractedPhone = '';
+    const phoneRegex = /(\+?7|8)?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/g;
+    const phoneMatches = recipient.match(phoneRegex);
+    if (phoneMatches && phoneMatches[0]) {
+      extractedPhone = phoneMatches[0];
+    }
+
     const newItem: InventoryItem = {
       id: `cargo_${Date.now()}`,
       barcode: detectedCode,
@@ -445,9 +460,31 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
     onItemRegistered(newItem);
 
-    setLastSavedMessage(
-      `Посылка "${newItem.name}" для [${newItem.recipient || 'клиента'}] зафиксирована в базе!`
-    );
+    const statusRu =
+      status === 'inbound'
+        ? 'поступила на склад (Приход)'
+        : status === 'in_stock'
+        ? 'находится на складе'
+        : status === 'dispatched'
+        ? 'отгружена в путь'
+        : 'вручена получателю';
+
+    // Build WhatsApp direct message link with 8 -> 7 replacement for Kazakhstan/CIS numbers
+    let cleanPhone = extractedPhone.replace(/[^\d]/g, '');
+    if (cleanPhone.length === 11 && cleanPhone.startsWith('8')) {
+      cleanPhone = `7${cleanPhone.slice(1)}`;
+    }
+    const cleanNameClean = finalRecipient.replace(/\s*\(.*?\)\s*/g, '').trim();
+    const waText = `Здравствуйте, ${cleanNameClean || 'Клиент'}! Ваша посылка (трек: ${newItem.barcode}, кол-во: ${newItem.quantity} шт.) ${statusRu}.`;
+    const waLink = cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(waText)}`
+      : `https://wa.me/?text=${encodeURIComponent(waText)}`;
+
+    setLastSavedMessage({
+      text: `Посылка "${newItem.name}" (${newItem.barcode}) сохранена в реестр!`,
+      waLink,
+      recipient: cleanNameClean,
+    });
 
     // Reset detected code to resume scanning
     setDetectedCode(null);
@@ -456,8 +493,8 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     setNotes('');
 
     setTimeout(() => {
-      setLastSavedMessage(null);
-    }, 4500);
+      // keep message banner visible until user clicks or saves next
+    }, 15000);
   };
 
   return (
@@ -485,19 +522,48 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
         </button>
       </div>
 
-      {/* Success notification */}
+      {/* Success notification with WhatsApp & Open buttons */}
       {lastSavedMessage && (
-        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center justify-between gap-2 animate-fade-in shadow-sm">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-            <span className="font-semibold">{lastSavedMessage}</span>
+        <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-fade-in shadow-lg">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
+              <CheckCircle2 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="font-bold text-white">
+                {typeof lastSavedMessage === 'string' ? lastSavedMessage : lastSavedMessage.text}
+              </div>
+              <div className="text-[11px] text-emerald-300/90 mt-0.5">
+                Файл Excel обновлён. Можете сразу отправить уведомление клиенту в WhatsApp.
+              </div>
+            </div>
           </div>
-          <button
-            onClick={onOpenExcelExport}
-            className="text-emerald-400 underline font-semibold cursor-pointer shrink-0 min-h-[36px] px-2"
-          >
-            Отправить
-          </button>
+
+          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+            {typeof lastSavedMessage === 'object' && lastSavedMessage.waLink && (
+              <a
+                href={lastSavedMessage.waLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 min-h-[40px] bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 font-bold rounded-xl transition-all shadow cursor-pointer text-xs"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Отправить в WhatsApp</span>
+              </a>
+            )}
+            <button
+              onClick={onOpenExcelExport}
+              className="flex items-center justify-center gap-1 px-3.5 min-h-[40px] bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-emerald-500/30 font-semibold rounded-xl cursor-pointer text-xs"
+            >
+              <span>Поделиться Excel</span>
+            </button>
+            <button
+              onClick={() => setLastSavedMessage(null)}
+              className="min-h-[40px] px-2 text-slate-400 hover:text-white cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
         </div>
       )}
 

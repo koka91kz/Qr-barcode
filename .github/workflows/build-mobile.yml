@@ -1,4 +1,4 @@
-name: Build Mobile APK & IPA
+name: Build Mobile APK, IPA & Deploy PWA
 
 on:
   push:
@@ -7,8 +7,57 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
+  build-pwa:
+    name: Build & Deploy PWA Web App
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Build web bundle for production
+        env:
+          VITE_API_BASE_URL: https://ais-pre-tkxumpvazexiytkm4l4mhc-961001842968.asia-east1.run.app
+        run: npm run build
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload artifact for GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: 'dist'
+
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+
+  deploy-pwa:
+    name: Deploy to GitHub Pages
+    needs: build-pwa
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
@@ -185,7 +234,8 @@ jobs:
             Автоматическая сборка установочных пакетов приложения **КаргоСклад** для смартфонов:
 
             - **Android (`CargoSklad-Android.apk`)** — откройте на Android и разрешите установку из неизвестных источников.
-            - **iPhone / iOS 16–18+ (`CargoSklad-iOS-unsigned.ipa`)** — неподписанный IPA-пакет для установки через **AltStore**, **Sideloadly**, **SideStore** или переподписи сертификатом Apple Developer (либо используйте PWA в Safari: «Поделиться» → «На экран „Домой“»).
+            - **iPhone / iOS 16–18+ (`CargoSklad-iOS-unsigned.ipa`)** — неподписанный IPA-пакет для установки через **AltStore**, **Sideloadly**, **SideStore** или переподписи сертификатом Apple Developer.
+            - **PWA (iPhone Safari без компьютера)** — перейдите на сайт GitHub Pages в Safari и нажмите «Поделиться» → «На экран „Домой“».
           draft: false
           prerelease: false
           make_latest: true

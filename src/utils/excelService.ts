@@ -93,29 +93,52 @@ export function buildExcelWorkbook(items: InventoryItem[]): XLSX.WorkBook {
 
 export function createExcelBlob(items: InventoryItem[]): Blob {
   const workbook = buildExcelWorkbook(items);
-  const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  // Write with bookType: 'xlsx' (binary buffer)
+  const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array', cellStyles: true });
   return new Blob([wbout], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=utf-8',
   });
 }
 
-export function exportInventoryToExcel(
+export async function exportInventoryToExcel(
   items: InventoryItem[],
   fileNamePrefix: string = 'Sklad_Import_Tovar'
-): string {
+): Promise<{ fileName: string; nativeShared: boolean }> {
   const workbook = buildExcelWorkbook(items);
   const dateStr = new Date().toISOString().slice(0, 10);
   const fullFileName = fileNamePrefix.endsWith('.xlsx')
     ? fileNamePrefix
     : `${fileNamePrefix}_${dateStr}.xlsx`;
 
+  const blob = createExcelBlob(items);
+  const file = new File([blob], fullFileName, {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+
+  // Try native Share Sheet first on mobile/supported browsers
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: 'Складской реестр (Excel)',
+          text: `Реестр посылок КаргоСклад (${items.length} поз.)`,
+          files: [file],
+        });
+        return { fileName: fullFileName, nativeShared: true };
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { fileName: fullFileName, nativeShared: false };
+      }
+    }
+  }
+
   try {
     XLSX.writeFile(workbook, fullFileName, { compression: true });
   } catch {
-    const blob = createExcelBlob(items);
     triggerBlobDownload(blob, fullFileName);
   }
-  return fullFileName;
+  return { fileName: fullFileName, nativeShared: false };
 }
 
 function triggerBlobDownload(blob: Blob, fileName: string) {

@@ -711,22 +711,32 @@ app.post('/api/parse-shipping-label', async (req, res) => {
       let trackingNumber = '';
       let goodsDescription = 'Товар из Китая (Карго)';
 
-      // Extract recipient name patterns (To:, Consignee:, 收件人:) - stop at newline
-      const nameMatch =
-        raw.match(/(?:To|Consignee|收件人|Receiver|Получатель|Deliver to)[：:\s]+([^\r\n,;]{2,45})/i) ||
-        raw.match(/Name[：:\s]+([^\r\n,;]{2,45})/i);
-      if (nameMatch) {
-        recipientName = nameMatch[1].trim();
+      // Extract recipient name patterns (收件人, To, Consignee, 汝* *******3111, etc.)
+      const cnNameMatch = raw.match(/(?:收件人|Consignee|To|Receiver|Deliver to)[：:\s]+([^\r\n,;]{2,50})/i);
+      if (cnNameMatch) {
+        recipientName = cnNameMatch[1].trim();
+      } else {
+        // Look for typical Chinese name line before phone or address
+        const lines = raw.split(/\r?\n/);
+        for (const line of lines) {
+          if (/[^\x00-\x7F]{2,10}/.test(line) && !line.includes('热线') && !line.includes('快递') && !line.includes('prov') && !line.includes('浙江') && !line.includes('广东')) {
+            recipientName = line.trim();
+            break;
+          }
+        }
       }
 
-      // Extract phone
-      const phoneMatch = raw.match(/(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}/);
+      // Extract phone number (e.g. 87073512073 or +7... or 11 digits)
+      const phoneMatch =
+        raw.match(/(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}/) ||
+        raw.match(/\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/);
       if (phoneMatch) {
-        recipientPhone = phoneMatch[0].trim();
+        recipientPhone = (phoneMatch[1] || phoneMatch[0]).trim();
       }
 
-      // Extract tracking number (LP..., YT..., SF..., etc.)
-      const trackMatch = raw.match(/\b(LP\w{10,20}|YT\d{10,18}|SF\d{10,18}|VR\d{10,18}|[A-Z]{2}\d{9}CN|\d{14})\b/i);
+      // Extract tracking number (LP..., YT..., SF..., or 14-16 digits like 465837303070476)
+      const trackMatch =
+        raw.match(/\b(LP\w{10,20}|YT\d{10,18}|SF\d{10,18}|VR\d{10,18}|[A-Z]{2}\d{9}CN|\d{14,16})\b/i);
       if (trackMatch) {
         trackingNumber = trackMatch[1];
       }
@@ -734,7 +744,7 @@ app.post('/api/parse-shipping-label', async (req, res) => {
       parsedResult = {
         recipientName: recipientName || 'Получатель посылки',
         recipientPhone: recipientPhone || '',
-        trackingNumber: trackingNumber || '',
+        trackingNumber: trackingNumber || 'CN-' + Date.now().toString().slice(-10),
         goodsDescription,
         originCountry: 'Китай',
         logisticsProvider: trackingNumber.startsWith('LP') ? 'Cainiao' : trackingNumber.startsWith('YT') ? 'YunExpress' : 'Карго Китай',
