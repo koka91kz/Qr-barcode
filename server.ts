@@ -658,20 +658,21 @@ app.post('/api/parse-shipping-label', async (req, res) => {
           cleanBase64 = parts[1];
         }
 
-        const prompt = `Ты эксперт по логистике и автоматическому распознаванию транспортных накладных и посылок, в основном из Китая (AliExpress, Cainiao, YunExpress, SF Express, J-NET, China Post, Карго Гуанчжоу/Иу/Шэньчжэнь).
-Внимательно прочитай текст на этикетке посылки на фото.
-Особое внимание удели полю ПОЛУЧАТЕЛЯ (блоки "To:", "Consignee:", "收件人:", "Receiver:", "Deliver to:"). Имя может быть на латинице (например: "IVANOV IVAN", "ALEKSEY SMIRNOV", "KOKA") или на русском.
+        const prompt = `Ты эксперт по логистике и распознаванию китайских транспортных накладных (Yunda 韵达快递, ZTO 中通, STO 申通, YTO 圆通, J&T 极兔, Cainiao, YunExpress, SF Express, Карго Иу/Гуанчжоу).
+Внимательно прочитай ВСЮ накладную на фото, включая строки вроде "入仓号: 汝BKS1 Marina 87073512073" или "To / Consignee / 收件人" и количество мест "【3件】" / "总计：3件".
 
 Ответь СТРОГО в формате JSON без разметки:
 {
-  "recipientName": "Имя или ФИО получателя (строка, без лишних префиксов To/Consignee)",
-  "recipientPhone": "Номер телефона получателя если есть (например +7...)",
-  "trackingNumber": "Трек-номер или номер накладной (например LP00..., YT24..., SF..., 14 цифр)",
-  "goodsDescription": "Краткое наименование товара на русском языке (например: Смартфон, Чехлы, Электроника, Текстиль, Обувь)",
+  "recipientName": "Имя получателя без лишнего адреса (например Marina или IVANOV IVAN)",
+  "recipientPhone": "Только номер телефона получателя если есть (например 87073512073 или +7...)",
+  "clientCode": "Карго-код клиента если есть (например BKS1, ALA12, KZN05, иначе пустая строка)",
+  "trackingNumber": "Полный трек-номер / штрих-код без пробелов (например 465837303070476 или LP00...)",
+  "goodsDescription": "Краткое описание товара на русском или 'Карго из Китая'",
   "originCountry": "Китай",
+  "quantity": 1,
   "weightKg": 0.5,
   "destinationCity": "Город доставки если указан",
-  "logisticsProvider": "Cainiao / YunExpress / SF Express / Почта / Карго"
+  "logisticsProvider": "Yunda / ZTO / STO / Cainiao / YunExpress / SF Express / Карго"
 }`;
 
         const response = await aiClient.models.generateContent({
@@ -708,15 +709,16 @@ app.post('/api/parse-shipping-label', async (req, res) => {
       const raw = (labelText || '').toString();
       let recipientName = '';
       let recipientPhone = '';
+      let clientCode = '';
       let trackingNumber = '';
-      let goodsDescription = 'Товар из Китая (Карго)';
+      let quantity = 1;
+      const goodsDescription = 'Товар из Китая (Карго)';
 
-      // Extract recipient name patterns (收件人, To, Consignee, 汝* *******3111, etc.)
-      const cnNameMatch = raw.match(/(?:收件人|Consignee|To|Receiver|Deliver to)[：:\s]+([^\r\n,;]{2,50})/i);
+      // Extract cargo marker line (入仓号, 收件人, To, Consignee)
+      const cnNameMatch = raw.match(/(?:入仓号|入库号|收件人|Consignee|To|Receiver|Deliver to)[：:\s]+([^\r\n]{2,80})/i);
       if (cnNameMatch) {
-        recipientName = cnNameMatch[1].trim();
+        recipientName = cnNameMatch[1].trim().replace(/^[汝库]\s*/, '');
       } else {
-        // Look for typical Chinese name line before phone or address
         const lines = raw.split(/\r?\n/);
         for (const line of lines) {
           if (/[^\x00-\x7F]{2,10}/.test(line) && !line.includes('热线') && !line.includes('快递') && !line.includes('prov') && !line.includes('浙江') && !line.includes('广东')) {
@@ -726,17 +728,32 @@ app.post('/api/parse-shipping-label', async (req, res) => {
         }
       }
 
+      // Extract cargo client code like BKS1
+      const codeMatch = raw.match(/\b([A-Z]{2,6}\d{1,5}(?:-[A-Z0-9]+)?)\b/);
+      if (codeMatch) {
+        clientCode = codeMatch[1];
+      }
+
       // Extract phone number (e.g. 87073512073 or +7... or 11 digits)
       const phoneMatch =
         raw.match(/(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}/) ||
         raw.match(/\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/);
       if (phoneMatch) {
         recipientPhone = (phoneMatch[1] || phoneMatch[0]).trim();
+        if (recipientName.includes(recipientPhone)) {
+          recipientName = recipientName.replace(recipientPhone, '').trim();
+        }
       }
 
-      // Extract tracking number (LP..., YT..., SF..., or 14-16 digits like 465837303070476)
+      // Extract quantity like 【3件】 or 3 шт
+      const qtyMatch = raw.match(/(?:【|总计[：:]|\b)(\d{1,3})\s*(?:件|шт|pcs)/i);
+      if (qtyMatch) {
+        quantity = Math.max(1, parseInt(qtyMatch[1], 10) || 1);
+      }
+
+      // Extract tracking number (LP..., YT..., JT..., SF..., or 14-16 digits like 465837303070476)
       const trackMatch =
-        raw.match(/\b(LP\w{10,20}|YT\d{10,18}|SF\d{10,18}|VR\d{10,18}|[A-Z]{2}\d{9}CN|\d{14,16})\b/i);
+        raw.replace(/(\d)\s+(?=\d)/g, '$1').match(/\b(LP\w{10,20}|YT\d{10,18}|JT\d{10,18}|SF\d{10,18}|VR\d{10,18}|[A-Z]{2}\d{9}CN|\d{14,16})\b/i);
       if (trackMatch) {
         trackingNumber = trackMatch[1];
       }
@@ -744,10 +761,18 @@ app.post('/api/parse-shipping-label', async (req, res) => {
       parsedResult = {
         recipientName: recipientName || 'Получатель посылки',
         recipientPhone: recipientPhone || '',
+        clientCode,
         trackingNumber: trackingNumber || 'CN-' + Date.now().toString().slice(-10),
         goodsDescription,
         originCountry: 'Китай',
-        logisticsProvider: trackingNumber.startsWith('LP') ? 'Cainiao' : trackingNumber.startsWith('YT') ? 'YunExpress' : 'Карго Китай',
+        quantity,
+        logisticsProvider: trackingNumber.startsWith('LP')
+          ? 'Cainiao'
+          : trackingNumber.startsWith('YT')
+          ? 'YunExpress'
+          : trackingNumber.startsWith('46')
+          ? 'Yunda Express'
+          : 'Карго Китай',
       };
     }
 

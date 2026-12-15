@@ -9,12 +9,14 @@ import {
   Check,
   CheckCircle2,
   Info,
-  Share2
+  Share2,
+  FileText
 } from 'lucide-react';
 import { InventoryItem } from '../types/inventory';
 import {
   detectDeviceDownloadFolder,
   saveExcelChoosingLocation,
+  exportInventoryToCsvBom,
   shareExcelFileMobile,
   canShareFilesInBrowser,
   buildWhatsAppUrls,
@@ -70,10 +72,17 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
     setIsSaving(false);
   };
 
+  const handleSaveCsvBom = async () => {
+    setIsSaving(true);
+    setShareMessage(null);
+    const result = await exportInventoryToCsvBom(items, fileName, canShareFilesInBrowser());
+    setSaveResult(result);
+    setIsSaving(false);
+  };
+
   const handleShareExcelToWhatsApp = async () => {
     setShareMessage(null);
 
-    // If native file sharing isn't available (e.g. iframe / WebView), immediately download Excel AND launch WhatsApp
     if (!canShareFilesInBrowser()) {
       const result = await saveExcelChoosingLocation(items, fileName);
       setSaveResult(result);
@@ -107,10 +116,8 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/80 backdrop-blur-sm">
       <div className="bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 space-y-4 shadow-2xl overflow-y-auto max-h-[92dvh]">
-        {/* Mobile Bottom Sheet Grab Handle */}
         <div className="w-10 h-1.5 bg-slate-700 rounded-full mx-auto mb-1 sm:hidden" />
 
-        {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2.5">
             <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
@@ -119,7 +126,7 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
             <div>
               <h3 className="text-base font-bold text-white leading-tight">{title}</h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                В файле: <span className="text-emerald-400 font-mono font-semibold">{items.length}</span> товаров
+                В файле: <span className="text-emerald-400 font-mono font-semibold tabular-nums">{items.length}</span> товаров
               </p>
             </div>
           </div>
@@ -133,7 +140,7 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
           </button>
         </div>
 
-        {/* SECTION 1: SEND TO WHATSAPP (PRIMARY ON PHONE) */}
+        {/* SECTION 1: SEND TO WHATSAPP */}
         <div className="bg-slate-950 border border-[#25D366]/35 rounded-2xl p-4 space-y-3">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
             <MessageCircle className="w-4 h-4 text-[#25D366]" />
@@ -142,19 +149,18 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
 
           <div>
             <label className="block text-xs text-slate-400 mb-1.5">
-              Номер WhatsApp (если пусто — выберете контакт в WhatsApp):
+              Номер WhatsApp (автозамена 8 → 7, если пусто — выбор контакта):
             </label>
             <input
               type="tel"
               value={whatsappPhone}
               onChange={(e) => setWhatsappPhone(e.target.value)}
-              placeholder="+7 707 141 31 11"
+              placeholder="87073512073 или +7 707 351 20 73"
               className="w-full min-h-[44px] bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-200 font-mono focus:outline-none focus:border-[#25D366]"
             />
           </div>
 
           <div className="space-y-2.5 pt-1">
-            {/* Primary 1-tap Share Excel File */}
             <button
               onClick={handleShareExcelToWhatsApp}
               disabled={items.length === 0}
@@ -164,7 +170,6 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
               <span>Отправить файл Excel (.xlsx) в WhatsApp</span>
             </button>
 
-            {/* Direct WhatsApp app link (Android / iPhone) */}
             {isMobile && (
               <a
                 href={appUrl}
@@ -175,7 +180,6 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
               </a>
             )}
 
-            {/* Web fallback link to WhatsApp chat with formatted barcode text */}
             <a
               href={webUrl}
               target="_blank"
@@ -212,7 +216,7 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
           </button>
         </div>
 
-        {/* SECTION 2: WHERE FILE IS SAVED ON THE PHONE */}
+        {/* SECTION 2: EXCEL & CSV UTF-8 BOM SAVE */}
         <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-bold text-white">
@@ -245,16 +249,25 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
             />
           </div>
 
-          <button
-            onClick={handleSaveToPhone}
-            disabled={isSaving || items.length === 0}
-            className="w-full min-h-[48px] flex items-center justify-center gap-2 px-4 py-3 bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 disabled:opacity-50 text-slate-950 font-bold text-sm rounded-xl shadow-md transition-all cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>
-              {isSaving ? 'Сохранение...' : 'Сохранить Excel (.xlsx) на телефон'}
-            </span>
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              onClick={handleSaveToPhone}
+              disabled={isSaving || items.length === 0}
+              className="min-h-[48px] flex items-center justify-center gap-2 px-4 py-3 bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 disabled:opacity-50 text-slate-950 font-bold text-xs rounded-xl shadow-md transition-all cursor-pointer"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>{isSaving ? 'Сохранение...' : 'Скачать Excel (.xlsx)'}</span>
+            </button>
+
+            <button
+              onClick={handleSaveCsvBom}
+              disabled={isSaving || items.length === 0}
+              className="min-h-[48px] flex items-center justify-center gap-2 px-4 py-3 bg-slate-800 active:scale-[0.98] hover:bg-slate-700 disabled:opacity-50 text-emerald-300 border border-emerald-500/30 font-bold text-xs rounded-xl transition-all cursor-pointer"
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              <span>CSV (UTF-8 BOM)</span>
+            </button>
+          </div>
 
           {saveResult && (
             <div
@@ -267,7 +280,7 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
                 <div className="font-semibold">
-                  {saveResult.success ? 'Файл сохранён в телефон!' : 'Отменено'}
+                  {saveResult.success ? `Файл готов: ${saveResult.fileName}` : 'Отменено'}
                 </div>
                 <div className="text-[11px] mt-0.5">{saveResult.locationDescription}</div>
               </div>

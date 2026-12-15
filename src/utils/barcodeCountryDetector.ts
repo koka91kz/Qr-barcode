@@ -1,9 +1,10 @@
 import { CountryOrigin } from '../types/inventory';
 
 export const KNOWN_COUNTRIES: Record<string, { name: string; flag: string }> = {
-  US: { name: 'США (Америка)', flag: '🇺🇸' },
   CN: { name: 'Китай', flag: '🇨🇳' },
+  US: { name: 'США (Америка)', flag: '🇺🇸' },
   RU: { name: 'Россия', flag: '🇷🇺' },
+  KZ: { name: 'Казахстан', flag: '🇰🇿' },
   DE: { name: 'Германия', flag: '🇩🇪' },
   TR: { name: 'Турция', flag: '🇹🇷' },
   JP: { name: 'Япония', flag: '🇯🇵' },
@@ -12,7 +13,6 @@ export const KNOWN_COUNTRIES: Record<string, { name: string; flag: string }> = {
   GB: { name: 'Великобритания', flag: '🇬🇧' },
   IT: { name: 'Италия', flag: '🇮🇹' },
   ES: { name: 'Испания', flag: '🇪🇸' },
-  KZ: { name: 'Казахстан', flag: '🇰🇿' },
   BY: { name: 'Беларусь', flag: '🇧🇾' },
   PL: { name: 'Польша', flag: '🇵🇱' },
   IN: { name: 'Индия', flag: '🇮🇳' },
@@ -24,28 +24,46 @@ export const KNOWN_COUNTRIES: Record<string, { name: string; flag: string }> = {
 };
 
 export function detectCountryFromBarcode(code: string): CountryOrigin {
-  const trimmed = code.trim().toUpperCase();
+  const trimmed = code.trim().toUpperCase().replace(/\s+/g, '');
+  const numericOnly = trimmed.replace(/\D/g, '');
 
-  // 1. Check International Postal Tracking Numbers
-  // China (Cainiao / YunExpress / SF / EMS / China Post)
+  // 1. Check Chinese Courier Waybills FIRST (before GS1 EAN-13 prefixes!)
+  // Yunda (韵达 13-15 digits: 46..., 31..., 43...), ZTO (73..., 75..., 78...), STO (77...),
+  // YTO (YT...), J&T China (JT...), Cainiao (LP...), SF Express (SF...), Best/EMS (55..., 66..., 98...)
   if (
     trimmed.startsWith('LP') ||
     trimmed.startsWith('YT') ||
+    trimmed.startsWith('JT') ||
     trimmed.startsWith('SF') ||
     trimmed.startsWith('VR') ||
     trimmed.startsWith('SY') ||
+    trimmed.startsWith('AS') ||
     trimmed.endsWith('CN') ||
-    trimmed.startsWith('AS')
+    /^46\d{12,14}$/.test(trimmed) ||
+    /^(31|43|55|66|73|75|77|78|88|98)\d{11,14}$/.test(trimmed) ||
+    /^\d{15,16}$/.test(trimmed)
   ) {
+    let provider = 'Трек-номер логистики Китая (Cainiao/YunExpress/SF)';
+    if (/^46\d{12,14}$/.test(trimmed) || /^31\d{11,13}$/.test(trimmed)) {
+      provider = 'Китай — Yunda Express (韵达快递)';
+    } else if (/^(73|75|78)\d{11,13}$/.test(trimmed)) {
+      provider = 'Китай — ZTO Express (中通快递)';
+    } else if (/^77\d{11,13}$/.test(trimmed)) {
+      provider = 'Китай — STO Express (申通快递)';
+    } else if (trimmed.startsWith('YT')) {
+      provider = 'Китай — YTO / YunExpress';
+    } else if (trimmed.startsWith('JT')) {
+      provider = 'Китай — J&T Express (极兔速递)';
+    }
     return {
       name: 'Китай',
       code: 'CN',
       flag: '🇨🇳',
-      source: 'Трек-номер логистики Китая (Cainiao/YunExpress/SF)',
+      source: provider,
     };
   }
 
-  // USA (UPS 1Z, USPS 9400/9205, FedEx, endsWith US)
+  // 2. USA (UPS 1Z, USPS 9400/9205/9300, endsWith US)
   if (
     trimmed.startsWith('1Z') ||
     trimmed.startsWith('9400') ||
@@ -61,11 +79,11 @@ export function detectCountryFromBarcode(code: string): CountryOrigin {
     };
   }
 
-  // Russia (CDEK, Russian Post 14 digits, endsWith RU)
+  // 3. Russia (CDEK 10 digits, Russian Post 14 digits NOT matching Chinese courier ranges, endsWith RU)
   if (
     trimmed.endsWith('RU') ||
-    /^(10|11|12|14|19|60|62|63|69)\d{12}$/.test(trimmed) ||
-    /^\d{10}$/.test(trimmed) // CDEK 10-digit format
+    /^(10|11|12|14|19|60|62|63|69|80)\d{12}$/.test(trimmed) ||
+    /^\d{10}$/.test(trimmed)
   ) {
     return {
       name: 'Россия',
@@ -95,13 +113,25 @@ export function detectCountryFromBarcode(code: string): CountryOrigin {
     };
   }
 
-  // 2. Check GS1 EAN-13 / UPC Barcode Prefix
-  const numericOnly = trimmed.replace(/\D/g, '');
-  if (numericOnly.length >= 8) {
-    const prefix3 = parseInt(numericOnly.slice(0, 3), 10);
-    const prefix2 = parseInt(numericOnly.slice(0, 2), 10);
+  // Kazakhstan Post
+  if (trimmed.endsWith('KZ')) {
+    return {
+      name: 'Казахстан',
+      code: 'KZ',
+      flag: '🇰🇿',
+      source: 'Казпочта (KZ)',
+    };
+  }
 
-    // USA & Canada: 000 - 139 (also standard 12-digit UPCs starting with 0-1)
+  // 4. Check GS1 EAN-13 / EAN-8 / UPC-A ONLY for standard retail barcode lengths (8, 12, 13 digits)
+  const isRetailBarcodeLength =
+    numericOnly === trimmed &&
+    (numericOnly.length === 8 || numericOnly.length === 12 || numericOnly.length === 13);
+
+  if (isRetailBarcodeLength) {
+    const prefix3 = parseInt(numericOnly.slice(0, 3), 10);
+
+    // USA & Canada: 000 - 139 or 12-digit UPC-A
     if ((prefix3 >= 0 && prefix3 <= 139) || numericOnly.length === 12) {
       return {
         name: 'США (Америка)',
@@ -111,8 +141,8 @@ export function detectCountryFromBarcode(code: string): CountryOrigin {
       };
     }
 
-    // Russia: 460 - 469
-    if (prefix3 >= 460 && prefix3 <= 469) {
+    // Russia: 460 - 469 (strictly 13-digit EAN-13!)
+    if (numericOnly.length === 13 && prefix3 >= 460 && prefix3 <= 469) {
       return {
         name: 'Россия',
         code: 'RU',

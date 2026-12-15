@@ -12,17 +12,21 @@ export interface BuildChangeEntry {
 
 function mapFileToRussianChange(relPath: string): string {
   const p = relPath.replace(/\\/g, '/');
-  if (p.includes('CargoScanner')) return 'Сканер камеры, штрих-кодов и фото посылок';
-  if (p.includes('universalBarcodeDetector')) return 'Движок распознавания кодов для iPhone и Android';
-  if (p.includes('labelOcrService')) return 'AI-определение получателя на накладных из Китая';
-  if (p.includes('InventoryTable')) return 'Складской реестр и статусы посылок';
-  if (p.includes('excelService') || p.includes('ExcelExportModal')) return 'Экспорт в Excel (.xlsx) и отправка в WhatsApp';
+  if (p.includes('CargoScanner')) return 'Сканер камеры, штрих-кодов и фото накладных';
+  if (p.includes('universalBarcodeDetector') || p.includes('barcodeCountryDetector')) return 'Распознавание треков Китая и СНГ для iPhone и Android';
+  if (p.includes('labelOcrService')) return 'AI-определение получателя, телефона и карго-кода';
+  if (p.includes('ClientsView')) return 'Вкладка клиентов и массовая отправка в WhatsApp';
+  if (p.includes('QuickIssueView')) return 'Быстрая выдача по последним цифрам трека или телефона';
+  if (p.includes('TariffSettingsModal')) return 'Калькулятор тарифа $/кг и курс KZT/RUB/USD';
+  if (p.includes('CloudSyncModal') || p.includes('cloudSyncService') || p.includes('firebase')) return 'Облачная синхронизация склада между устройствами';
+  if (p.includes('InventoryTable')) return 'Складской реестр, оплаты и статусы посылок';
+  if (p.includes('excelService') || p.includes('ExcelExportModal')) return 'Экспорт в Excel (.xlsx), CSV (UTF-8 BOM) и WhatsApp';
   if (p.includes('QrGenerator')) return 'Печать штрих-кодов и QR-этикеток';
   if (p.includes('MovementModal') || p.includes('MovementHistoryView') || p.includes('AddNewItemModal')) return 'Учёт прихода, расхода и история движения';
   if (p.includes('PWAInstall') || p.includes('usePWAInstall')) return 'Установка на экран iPhone и Android';
   if (p.includes('AppUpdate') || p.includes('appUpdateService') || p.includes('useAppUpdate')) return 'Кнопка и центр обновлений приложения';
   if (p.includes('WarehouseHeader') || p.includes('App.tsx') || p.includes('index.css') || p.includes('index.html')) return 'Интерфейс и мобильная навигация';
-  if (p.includes('inventoryStorage')) return 'Локальное хранение базы и звуковой сигнал';
+  if (p.includes('inventoryStorage')) return 'База, расчёт тарифа и звуковой сигнал';
   return 'Обновление компонентов приложения';
 }
 
@@ -65,8 +69,11 @@ export default defineConfig(() => {
   const appBuildId = Date.now().toString(36);
   const appBuiltAt = new Date().toISOString();
   const appBuildChanges = collectRecentChanges(__dirname);
+  const rawBase = process.env.VITE_BASE_PATH || '/';
+  const basePath = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 
   return {
+    base: basePath,
     define: {
       __APP_BUILD_ID__: JSON.stringify(appBuildId),
       __APP_BUILT_AT__: JSON.stringify(appBuiltAt),
@@ -79,7 +86,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['apple-touch-icon.png', 'icon.svg'],
         manifest: {
-          id: '/',
+          id: basePath,
           name: 'КаргоСклад — Сканер посылок и Excel',
           short_name: 'КаргоСклад',
           description: 'Сканер штрих-кодов и накладных из Китая, учёт посылок и отправка Excel в WhatsApp на iPhone и Android.',
@@ -87,23 +94,23 @@ export default defineConfig(() => {
           background_color: '#020617',
           display: 'standalone',
           orientation: 'portrait-primary',
-          start_url: '/',
-          scope: '/',
+          start_url: basePath,
+          scope: basePath,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

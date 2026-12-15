@@ -213,7 +213,8 @@ export async function downloadAndInstallAppUpdate(
 
   if (navigator.onLine) {
     try {
-      await fetch(`${window.location.origin}/?update_ts=${Date.now()}`, {
+      const baseUrl = import.meta.env.BASE_URL || '/';
+      await fetch(`${window.location.origin}${baseUrl}?update_ts=${Date.now()}`, {
         cache: 'reload',
       });
     } catch {

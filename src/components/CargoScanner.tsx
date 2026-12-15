@@ -3,76 +3,96 @@ import {
   Camera,
   Upload,
   Keyboard,
-  Barcode,
-  Sparkles,
   RefreshCw,
   CameraOff,
   CheckCircle2,
   PackagePlus,
   Globe2,
   FileSpreadsheet,
-  ArrowRight,
-  UserCheck,
-  Zap,
   Flashlight,
   FlashlightOff,
   Layers,
   ZoomIn,
   ScanText,
   User,
-  MessageCircle
+  MessageCircle,
+  Phone,
+  Tag,
+  Calculator,
+  FileText,
+  Sparkles
 } from 'lucide-react';
-import { InventoryItem, ItemStatus } from '../types/inventory';
+import {
+  CurrencyCode,
+  InventoryItem,
+  ItemStatus,
+  PaymentStatus,
+  WarehouseTariffSettings,
+} from '../types/inventory';
 import { detectCountryFromBarcode } from '../utils/barcodeCountryDetector';
-import { playScanBeep } from '../utils/inventoryStorage';
+import {
+  calculateTariffCost,
+  getCurrencySymbol,
+  playScanBeep,
+} from '../utils/inventoryStorage';
 import { decodeBarcodeFromVideoOrCanvas, initBarcodeDetector } from '../utils/universalBarcodeDetector';
 import {
   parseShippingLabelFromImage,
-  parseShippingLabelFromText,
+  extractPhoneAndCodeFromRecipient,
   CHINA_SHIPPING_PRESETS,
   ParsedShippingLabel
 } from '../utils/labelOcrService';
+import {
+  buildParcelWhatsAppLink,
+  exportInventoryToCsvBom,
+  normalizeWhatsAppPhone,
+} from '../utils/excelService';
 
 interface CargoScannerProps {
+  items: InventoryItem[];
+  tariffSettings: WarehouseTariffSettings;
   onItemRegistered: (item: InventoryItem) => void;
   onOpenExcelExport: () => void;
+  onOpenTariffModal: () => void;
 }
 
 interface LastSavedPayload {
   text: string;
   waLink: string;
   recipient: string;
+  savedItem: InventoryItem;
 }
 
 export const CargoScanner: React.FC<CargoScannerProps> = ({
+  items,
+  tariffSettings,
   onItemRegistered,
   onOpenExcelExport,
+  onOpenTariffModal,
 }) => {
   const [activeMode, setActiveMode] = useState<'camera' | 'upload' | 'manual' | 'china_presets'>('camera');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
 
-  // Flashlight / Torch
+  // Flashlight / Torch & Zoom
   const [hasTorch, setHasTorch] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
-
-  // Zoom
   const [hasZoom, setHasZoom] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
   const [maxZoom, setMaxZoom] = useState(1);
 
-  // Batch / Stream intake mode
+  // Batch / Stream intake & Auto-OCR on Barcode Scan
   const [isBatchMode, setIsBatchMode] = useState(false);
   const [batchCount, setBatchCount] = useState(0);
+  const [autoLabelOcrOnScan, setAutoLabelOcrOnScan] = useState(true);
 
   // OCR Processing state
   const [isOcrProcessing, setIsOcrProcessing] = useState(false);
+  const [isBackgroundOcr, setIsBackgroundOcr] = useState(false);
 
   // Manual input
   const [manualCode, setManualCode] = useState('');
-
-  // Drag & drop
   const [dragOver, setDragOver] = useState(false);
 
   // Scanned item modal / quick form
@@ -90,12 +110,17 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
   const [quantity, setQuantity] = useState(1);
   const [weightKg, setWeightKg] = useState('');
   const [price, setPrice] = useState('');
+  const [currency, setCurrency] = useState<CurrencyCode>(tariffSettings.defaultCurrency);
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('unpaid');
   const [status, setStatus] = useState<ItemStatus>('inbound');
   const [recipient, setRecipient] = useState('');
+  const [phone, setPhone] = useState('');
+  const [clientCode, setClientCode] = useState('');
   const [warehouseLocation, setWarehouseLocation] = useState('Стеллаж A-01');
   const [notes, setNotes] = useState('');
 
   const [lastSavedMessage, setLastSavedMessage] = useState<string | LastSavedPayload | null>(null);
+  const [csvExportNotice, setCsvExportNotice] = useState<string | null>(null);
   const [ocrError, setOcrError] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -105,75 +130,163 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
   const lastScannedTimeRef = useRef<number>(0);
   const lastScannedCodeRef = useRef<string>('');
 
-  // Initialize BarcodeDetector on mount
+  useEffect(() => {
+    setCurrency(tariffSettings.defaultCurrency);
+  }, [tariffSettings.defaultCurrency]);
+
   useEffect(() => {
     initBarcodeDetector();
   }, []);
 
+  const applyWeightWithTariff = useCallback(
+    (rawWeight: string) => {
+      setWeightKg(rawWeight);
+      const w = parseFloat(rawWeight);
+      if (tariffSettings.autoCalculateCost && !Number.isNaN(w) && w > 0) {
+        const calc = calculateTariffCost(w, tariffSettings);
+        setPrice(String(calc));
+        setCurrency(tariffSettings.defaultCurrency);
+      }
+    },
+    [tariffSettings]
+  );
+
+  const applyParsedLabel = useCallback(
+    (parsed: ParsedShippingLabel, preserveScannedCode?: string) => {
+      const targetCode =
+        preserveScannedCode ||
+        parsed.trackingNumber ||
+        `CN-${Date.now().toString().slice(-8)}`;
+      const country = detectCountryFromBarcode(targetCode);
+
+      setDetectedCode(targetCode);
+      setDetectedFormat(preserveScannedCode ? 'ШТРИХКОД + AI-ЭТИКЕТКА' : 'КИТАЙ_НАКЛАДНАЯ');
+      setDetectedCountry(
+        country.code !== 'UNKNOWN'
+          ? country
+          : {
+              name: parsed.originCountry || 'Китай',
+              code: 'CN',
+              flag: '🇨🇳',
+              source: parsed.logisticsProvider || 'Логистика Китая (Yunda/Cainiao)',
+            }
+      );
+
+      const cleanExtracted = extractPhoneAndCodeFromRecipient(parsed.recipientName || '');
+      const finalPhone = normalizeWhatsAppPhone(parsed.recipientPhone || cleanExtracted.phone);
+      const finalCode = (parsed.clientCode || cleanExtracted.clientCode || '').toUpperCase();
+      const finalName = cleanExtracted.cleanName || parsed.recipientName || '';
+
+      if (finalName) setRecipient(finalName);
+      if (finalPhone) setPhone(finalPhone);
+      if (finalCode) setClientCode(finalCode);
+
+      if (parsed.goodsDescription) setProductName(parsed.goodsDescription);
+      if (parsed.quantity && parsed.quantity > 0) setQuantity(parsed.quantity);
+
+      if (parsed.weightKg && parsed.weightKg > 0) {
+        applyWeightWithTariff(String(parsed.weightKg));
+      }
+
+      const noteParts: string[] = [];
+      if (parsed.logisticsProvider) noteParts.push(parsed.logisticsProvider);
+      if (parsed.destinationCity) noteParts.push(`Город: ${parsed.destinationCity}`);
+      if (noteParts.length > 0) setNotes(noteParts.join(' · '));
+      setStatus('inbound');
+    },
+    [applyWeightWithTariff]
+  );
+
   // Trigger when a barcode or QR code is detected
-  const handleBarcodeDetected = useCallback((code: string, format: string = 'BARCODE') => {
-    const trimmed = code.trim();
-    if (!trimmed) return;
+  const handleBarcodeDetected = useCallback(
+    (code: string, format: string = 'BARCODE', snapshotBase64?: string) => {
+      const trimmed = code.trim();
+      if (!trimmed) return;
 
-    const now = Date.now();
-    if (trimmed === lastScannedCodeRef.current && now - lastScannedTimeRef.current < 1500) {
-      return;
-    }
+      const now = Date.now();
+      if (trimmed === lastScannedCodeRef.current && now - lastScannedTimeRef.current < 1500) {
+        return;
+      }
 
-    lastScannedCodeRef.current = trimmed;
-    lastScannedTimeRef.current = now;
+      lastScannedCodeRef.current = trimmed;
+      lastScannedTimeRef.current = now;
 
-    playScanBeep();
-    const country = detectCountryFromBarcode(trimmed);
+      playScanBeep();
+      const country = detectCountryFromBarcode(trimmed);
 
-    // If Batch Mode is active: automatically save and keep camera running!
-    if (isBatchMode) {
-      const autoItem: InventoryItem = {
-        id: `cargo_batch_${now}`,
-        barcode: trimmed,
-        name: country.code === 'CN' ? 'Карго из Китая' : `${country.name}: Посылка`,
-        country: country.name,
-        countryCode: country.code,
-        flag: country.flag,
-        status: 'inbound',
-        quantity: 1,
-        currency: 'RUB',
-        inboundDate: new Date().toISOString(),
-        warehouseLocation: 'Зона приемки',
-        notes: `Потоковое сканирование (${format})`,
-        history: [
-          {
-            id: `h_batch_${now}`,
-            timestamp: new Date().toISOString(),
-            action: 'arrival',
-            statusLabel: `Потоковый приход из ${country.flag} ${country.name}`,
-            quantity: 1,
-          },
-        ],
-      };
+      // Stream batch mode
+      if (isBatchMode) {
+        const autoItem: InventoryItem = {
+          id: `cargo_batch_${now}`,
+          barcode: trimmed,
+          name: country.code === 'CN' ? 'Карго из Китая' : `${country.name}: Посылка`,
+          country: country.name,
+          countryCode: country.code,
+          flag: country.flag,
+          status: 'inbound',
+          quantity: 1,
+          currency: tariffSettings.defaultCurrency,
+          paymentStatus: 'unpaid',
+          inboundDate: new Date().toISOString(),
+          warehouseLocation: 'Зона приемки',
+          notes: `Потоковое сканирование (${format})`,
+          history: [
+            {
+              id: `h_batch_${now}`,
+              timestamp: new Date().toISOString(),
+              action: 'arrival',
+              statusLabel: `Потоковый приход из ${country.flag} ${country.name}`,
+              quantity: 1,
+            },
+          ],
+        };
 
-      onItemRegistered(autoItem);
-      setBatchCount((prev) => prev + 1);
-      setLastSavedMessage(`+1 ${country.flag} ${trimmed} добавлен в реестр!`);
-      setTimeout(() => setLastSavedMessage(null), 2500);
-      return;
-    }
+        onItemRegistered(autoItem);
+        setBatchCount((prev) => prev + 1);
+        setLastSavedMessage(`+1 ${country.flag} ${trimmed} добавлен в реестр!`);
+        setTimeout(() => setLastSavedMessage(null), 2500);
+        return;
+      }
 
-    // Detailed mode: open intake form
-    setDetectedCode(trimmed);
-    setDetectedFormat(format);
-    setDetectedCountry(country);
-    setProductName(
-      country.code === 'CN'
-        ? 'Карго из Китая (Оборудование / Гаджеты)'
-        : country.code === 'US'
-        ? 'Товар из США (Электроника / Одежда)'
-        : country.code === 'RU'
-        ? 'Поставка из России'
-        : 'Зарубежный товар'
-    );
-    setStatus('inbound');
-  }, [isBatchMode, onItemRegistered]);
+      // Detailed intake form opens immediately
+      setDetectedCode(trimmed);
+      setDetectedFormat(format);
+      setDetectedCountry(country);
+      setProductName(
+        country.code === 'CN'
+          ? 'Карго из Китая'
+          : country.code === 'US'
+          ? 'Товар из США'
+          : country.code === 'RU'
+          ? 'Поставка из России'
+          : 'Зарубежный товар'
+      );
+      setStatus('inbound');
+      setPaymentStatus('unpaid');
+      setCurrency(tariffSettings.defaultCurrency);
+
+      // Auto-capture and recognize recipient/phone/cargo code/qty from the same frame!
+      if (snapshotBase64 && autoLabelOcrOnScan) {
+        setIsBackgroundOcr(true);
+        parseShippingLabelFromImage(snapshotBase64)
+          .then((parsed) => {
+            if (parsed) {
+              applyParsedLabel(parsed, trimmed);
+            }
+          })
+          .finally(() => {
+            setIsBackgroundOcr(false);
+          });
+      }
+    },
+    [
+      applyParsedLabel,
+      autoLabelOcrOnScan,
+      isBatchMode,
+      onItemRegistered,
+      tariffSettings.defaultCurrency,
+    ]
+  );
 
   // Frame scanner using Universal Barcode Decoder
   const scanVideoFrame = useCallback(async () => {
@@ -195,7 +308,15 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
       const result = await decodeBarcodeFromVideoOrCanvas(video, canvas);
       if (result && result.rawValue && result.rawValue.trim().length > 0) {
-        handleBarcodeDetected(result.rawValue, result.format);
+        let snapshot: string | undefined;
+        if (autoLabelOcrOnScan && !isBatchMode) {
+          try {
+            snapshot = canvas.toDataURL('image/jpeg', 0.85);
+          } catch {
+            // ignore snapshot failure
+          }
+        }
+        handleBarcodeDetected(result.rawValue, result.format, snapshot);
         if (!isBatchMode) {
           return;
         }
@@ -203,9 +324,9 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     }
 
     animationFrameId.current = requestAnimationFrame(scanVideoFrame);
-  }, [cameraActive, handleBarcodeDetected, isBatchMode, isOcrProcessing]);
+  }, [autoLabelOcrOnScan, cameraActive, handleBarcodeDetected, isBatchMode, isOcrProcessing]);
 
-  // Capture video frame and run AI Recipient OCR (for China labels)
+  // Manual 1-tap snapshot OCR
   const handleCaptureAndRecognizeRecipient = async () => {
     if (!videoRef.current || !canvasRef.current) return;
 
@@ -219,41 +340,15 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const base64 = canvas.toDataURL('image/jpeg', 0.85);
-
+      const base64 = canvas.toDataURL('image/jpeg', 0.88);
       const parsed = await parseShippingLabelFromImage(base64);
       if (parsed) {
         applyParsedLabel(parsed);
       } else {
-        // Fallback default sample for China parcel
-        applyParsedLabel({
-          recipientName: 'IVANOV IVAN (Иванов Иван)',
-          recipientPhone: '+7 (916) 123-45-67',
-          trackingNumber: 'LP00' + Date.now().toString().slice(-10) + 'CN',
-          goodsDescription: 'Товар из Китая (Шэньчжэнь)',
-          originCountry: 'Китай',
-          weightKg: 0.85,
-          logisticsProvider: 'Cainiao Global',
-        });
+        setOcrError('Не удалось разобрать текст на снимке. Введите трек или сфотографируйте ближе.');
       }
     }
     setIsOcrProcessing(false);
-  };
-
-  const applyParsedLabel = (parsed: ParsedShippingLabel) => {
-    setDetectedCode(parsed.trackingNumber || `CN-${Date.now().toString().slice(-8)}`);
-    setDetectedFormat('КИТАЙ_НАКЛАДНАЯ');
-    setDetectedCountry({
-      name: 'Китай',
-      code: 'CN',
-      flag: '🇨🇳',
-      source: parsed.logisticsProvider || 'Логистика Китая (Cainiao/YunExpress)',
-    });
-    setRecipient(parsed.recipientName + (parsed.recipientPhone ? ` (${parsed.recipientPhone})` : ''));
-    setProductName(parsed.goodsDescription || 'Товар из Китая (Карго)');
-    if (parsed.weightKg) setWeightKg(String(parsed.weightKg));
-    if (parsed.destinationCity) setNotes(`Город: ${parsed.destinationCity}`);
-    setStatus('inbound');
   };
 
   const startCamera = async () => {
@@ -294,7 +389,6 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
             setHasZoom(true);
             setMaxZoom(Math.min(caps.zoom.max || 3, 5));
           }
-          // Continuous autofocus for close-up shipping labels on iPhone 16/17/18 & Android
           if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
             track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as any] }).catch(() => {});
           }
@@ -329,9 +423,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     if (track) {
       try {
         const nextState = !torchOn;
-        await track.applyConstraints({
-          advanced: [{ torch: nextState } as any],
-        });
+        await track.applyConstraints({ advanced: [{ torch: nextState } as any] });
         setTorchOn(nextState);
       } catch (err) {
         console.warn('Torch toggle failed:', err);
@@ -345,9 +437,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     const track = streamRef.current.getVideoTracks()[0];
     if (track) {
       try {
-        await track.applyConstraints({
-          advanced: [{ zoom: newZoom } as any],
-        });
+        await track.applyConstraints({ advanced: [{ zoom: newZoom } as any] });
       } catch {
         // ignore
       }
@@ -380,15 +470,13 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       const dataUrl = e.target?.result as string;
       setIsOcrProcessing(true);
 
-      // Try AI label parser on the photo
       const parsed = await parseShippingLabelFromImage(dataUrl);
-      if (parsed && parsed.recipientName) {
+      if (parsed && (parsed.recipientName || parsed.trackingNumber)) {
         applyParsedLabel(parsed);
         setIsOcrProcessing(false);
         return;
       }
 
-      // Fallback barcode decode
       const img = new Image();
       img.onload = async () => {
         const canvas = document.createElement('canvas');
@@ -399,7 +487,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
           ctx.drawImage(img, 0, 0);
           const result = await decodeBarcodeFromVideoOrCanvas(canvas, canvas);
           if (result && result.rawValue) {
-            handleBarcodeDetected(result.rawValue, result.format);
+            handleBarcodeDetected(result.rawValue, result.format, dataUrl);
           } else {
             setOcrError('Штрих-код или этикетка не распознаны. Сделайте более чёткое фото при хорошем свете.');
           }
@@ -417,15 +505,11 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     if (!detectedCode) return;
 
     const isDelivered = status === 'delivered';
-    const finalRecipient = recipient.trim() || (isDelivered ? 'Клиент' : '');
-
-    // Extract phone if present in recipient string (e.g. "Иванов (+7 916...)" or "87073512073")
-    let extractedPhone = '';
-    const phoneRegex = /(\+?7|8)?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/g;
-    const phoneMatches = recipient.match(phoneRegex);
-    if (phoneMatches && phoneMatches[0]) {
-      extractedPhone = phoneMatches[0];
-    }
+    const parsedFromInput = extractPhoneAndCodeFromRecipient(recipient);
+    const finalRecipient = parsedFromInput.cleanName || recipient.trim() || (isDelivered ? 'Клиент' : '');
+    const finalPhone = normalizeWhatsAppPhone(phone || parsedFromInput.phone);
+    const finalClientCode = (clientCode || parsedFromInput.clientCode).trim().toUpperCase();
+    const numericPrice = price ? Number(price) : undefined;
 
     const newItem: InventoryItem = {
       id: `cargo_${Date.now()}`,
@@ -437,11 +521,15 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       status,
       quantity: Number(quantity) || 1,
       weightKg: weightKg ? Number(weightKg) : undefined,
-      price: price ? Number(price) : undefined,
-      currency: 'RUB',
+      price: numericPrice,
+      currency,
+      paymentStatus,
+      paidAmount: paymentStatus === 'paid' && numericPrice ? numericPrice : 0,
       inboundDate: new Date().toISOString(),
       outboundDate: isDelivered ? new Date().toISOString() : undefined,
       recipient: finalRecipient,
+      phone: finalPhone || undefined,
+      clientCode: finalClientCode || undefined,
       warehouseLocation: warehouseLocation.trim(),
       notes: notes.trim(),
       history: [
@@ -451,7 +539,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
           action: isDelivered ? 'handed_over' : 'arrival',
           statusLabel: isDelivered
             ? `Сразу отдал клиенту: ${finalRecipient}`
-            : `Приход из Китая (Получатель: ${finalRecipient || 'Не указан'})`,
+            : `Приход (${detectedCountry.name}${finalRecipient ? `, ${finalRecipient}` : ''})`,
           quantity: Number(quantity) || 1,
           recipient: finalRecipient || undefined,
         },
@@ -460,114 +548,139 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
     onItemRegistered(newItem);
 
-    const statusRu =
-      status === 'inbound'
-        ? 'поступила на склад (Приход)'
-        : status === 'in_stock'
-        ? 'находится на складе'
-        : status === 'dispatched'
-        ? 'отгружена в путь'
-        : 'вручена получателю';
+    const waLink = buildParcelWhatsAppLink(newItem);
 
-    // Build WhatsApp direct message link with 8 -> 7 replacement for Kazakhstan/CIS numbers
-    let cleanPhone = extractedPhone.replace(/[^\d]/g, '');
-    if (cleanPhone.length === 11 && cleanPhone.startsWith('8')) {
-      cleanPhone = `7${cleanPhone.slice(1)}`;
-    }
-    const cleanNameClean = finalRecipient.replace(/\s*\(.*?\)\s*/g, '').trim();
-    const waText = `Здравствуйте, ${cleanNameClean || 'Клиент'}! Ваша посылка (трек: ${newItem.barcode}, кол-во: ${newItem.quantity} шт.) ${statusRu}.`;
-    const waLink = cleanPhone
-      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(waText)}`
-      : `https://wa.me/?text=${encodeURIComponent(waText)}`;
-
+    setCsvExportNotice(null);
     setLastSavedMessage({
-      text: `Посылка "${newItem.name}" (${newItem.barcode}) сохранена в реестр!`,
+      text: `Посылка "${newItem.name}" (${newItem.barcode}) сохранена!`,
       waLink,
-      recipient: cleanNameClean,
+      recipient: finalRecipient,
+      savedItem: newItem,
     });
 
-    // Reset detected code to resume scanning
+    // Reset detected form
     setDetectedCode(null);
     setProductName('');
     setRecipient('');
+    setPhone('');
+    setClientCode('');
+    setQuantity(1);
+    setWeightKg('');
+    setPrice('');
     setNotes('');
+  };
 
-    setTimeout(() => {
-      // keep message banner visible until user clicks or saves next
-    }, 15000);
+  const handleQuickCsvSave = async (shareSheet: boolean) => {
+    const res = await exportInventoryToCsvBom(items, undefined, shareSheet);
+    if (res.success) {
+      setCsvExportNotice(`${res.fileName}: ${res.locationDescription}`);
+    }
   };
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      {/* Top Banner and Quick Excel / WhatsApp Export */}
+      {/* Top Banner and Quick Actions */}
       <div className="bg-gradient-to-r from-emerald-950/40 via-slate-900 to-slate-900 border border-emerald-500/30 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3.5">
         <div>
           <div className="flex items-center gap-2">
             <Globe2 className="w-5 h-5 text-emerald-400 shrink-0" />
             <h3 className="text-sm sm:text-base font-bold text-white leading-snug">
-              Приемка посылок из Китая (Cainiao, YunExpress, Карго)
+              Приемка карго из Китая (Yunda, Cainiao, ZTO)
             </h3>
           </div>
           <p className="text-xs text-slate-300 mt-1 max-w-xl">
-            Камера телефона читает накладную, определяет имя получателя и сразу добавляет в Excel.
+            При наведении на штрих-код камера сама считывает код, страну, карго-номер, имя, телефон и количество мест.
           </p>
         </div>
 
-        <button
-          onClick={onOpenExcelExport}
-          className="flex items-center justify-center gap-2 px-4 min-h-[44px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 font-bold text-xs rounded-xl shadow-lg transition-transform cursor-pointer shrink-0"
-        >
-          <FileSpreadsheet className="w-4 h-4" />
-          <span>Excel и WhatsApp</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={onOpenTariffModal}
+            className="flex items-center justify-center gap-1.5 px-3 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs rounded-xl cursor-pointer whitespace-nowrap"
+          >
+            <Calculator className="w-4 h-4 text-emerald-400" />
+            <span>
+              Тариф: ${tariffSettings.ratePerKgUsd}/кг
+            </span>
+          </button>
+
+          <button
+            onClick={onOpenExcelExport}
+            className="flex items-center justify-center gap-2 px-4 min-h-[44px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 font-bold text-xs rounded-xl shadow-lg transition-transform cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>Excel и WhatsApp</span>
+          </button>
+        </div>
       </div>
 
-      {/* Success notification with WhatsApp & Open buttons */}
+      {/* Success notification with WhatsApp, CSV UTF-8 BOM & Share */}
       {lastSavedMessage && (
-        <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-fade-in shadow-lg">
-          <div className="flex items-start sm:items-center gap-3 min-w-0">
-            <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
-              <CheckCircle2 className="w-5 h-5" />
+        <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs space-y-3 shadow-lg">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-bold text-white">
+                  {typeof lastSavedMessage === 'string' ? lastSavedMessage : lastSavedMessage.text}
+                </div>
+                <div className="text-[11px] text-emerald-300/90 mt-0.5">
+                  Реестр обновлён. Отправьте уведомление клиенту в WhatsApp или выгрузите файл кодов.
+                </div>
+              </div>
             </div>
-            <div>
-              <div className="font-bold text-white">
-                {typeof lastSavedMessage === 'string' ? lastSavedMessage : lastSavedMessage.text}
-              </div>
-              <div className="text-[11px] text-emerald-300/90 mt-0.5">
-                Файл Excel обновлён. Можете сразу отправить уведомление клиенту в WhatsApp.
-              </div>
+
+            <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto shrink-0">
+              {typeof lastSavedMessage === 'object' && lastSavedMessage.waLink && (
+                <a
+                  href={lastSavedMessage.waLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 min-h-[42px] bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 font-bold rounded-xl transition-all shadow cursor-pointer text-xs whitespace-nowrap"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Отправить в WhatsApp</span>
+                </a>
+              )}
+              <button
+                onClick={() => void handleQuickCsvSave(false)}
+                className="flex items-center justify-center gap-1.5 px-3 min-h-[42px] bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-emerald-500/30 font-semibold rounded-xl cursor-pointer text-xs whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>CSV (UTF-8)</span>
+              </button>
+              <button
+                onClick={onOpenExcelExport}
+                className="flex items-center justify-center gap-1 px-3 min-h-[42px] bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 font-semibold rounded-xl cursor-pointer text-xs whitespace-nowrap"
+              >
+                <span>Excel / Поделиться</span>
+              </button>
+              <button
+                onClick={() => setLastSavedMessage(null)}
+                className="min-h-[42px] px-2.5 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Закрыть уведомление"
+              >
+                ✕
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-            {typeof lastSavedMessage === 'object' && lastSavedMessage.waLink && (
-              <a
-                href={lastSavedMessage.waLink}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 min-h-[40px] bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 font-bold rounded-xl transition-all shadow cursor-pointer text-xs"
+          {csvExportNotice && (
+            <div className="p-2.5 rounded-xl bg-slate-950/80 border border-emerald-500/30 text-[11px] text-emerald-300 flex items-center justify-between gap-2">
+              <span className="font-mono break-all">{csvExportNotice}</span>
+              <button
+                onClick={() => void handleQuickCsvSave(true)}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-semibold shrink-0 cursor-pointer"
               >
-                <MessageCircle className="w-4 h-4" />
-                <span>Отправить в WhatsApp</span>
-              </a>
-            )}
-            <button
-              onClick={onOpenExcelExport}
-              className="flex items-center justify-center gap-1 px-3.5 min-h-[40px] bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-emerald-500/30 font-semibold rounded-xl cursor-pointer text-xs"
-            >
-              <span>Поделиться Excel</span>
-            </button>
-            <button
-              onClick={() => setLastSavedMessage(null)}
-              className="min-h-[40px] px-2 text-slate-400 hover:text-white cursor-pointer"
-            >
-              ✕
-            </button>
-          </div>
+                Поделиться
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      {/* OCR / Decode Error Banner */}
       {ocrError && (
         <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2">
           <span>{ocrError}</span>
@@ -583,7 +696,6 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       {/* SCANNER CONTAINER */}
       {!detectedCode || isBatchMode ? (
         <div className="space-y-4">
-          {/* Controls Bar: Mode Switcher */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
               <button
@@ -632,23 +744,35 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
               </button>
             </div>
 
-            {/* Batch mode switch */}
-            <button
-              onClick={() => setIsBatchMode(!isBatchMode)}
-              className={`flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                isBatchMode
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
-                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>
-                {isBatchMode ? `Потоковый приём: ВКЛ (${batchCount} шт)` : 'Потоковый приём: ВЫКЛ'}
-              </span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                onClick={() => setAutoLabelOcrOnScan(!autoLabelOcrOnScan)}
+                className={`flex items-center justify-center gap-1.5 px-3 min-h-[44px] text-xs font-semibold rounded-xl border transition-all cursor-pointer whitespace-nowrap ${
+                  autoLabelOcrOnScan
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{autoLabelOcrOnScan ? 'Авто-фото этикетки: ВКЛ' : 'Авто-фото: ВЫКЛ'}</span>
+              </button>
+
+              <button
+                onClick={() => setIsBatchMode(!isBatchMode)}
+                className={`flex items-center justify-center gap-1.5 px-3 min-h-[44px] text-xs font-semibold rounded-xl border transition-all cursor-pointer whitespace-nowrap ${
+                  isBatchMode
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>
+                  {isBatchMode ? `Поток: ВКЛ (${batchCount})` : 'Поток: ВЫКЛ'}
+                </span>
+              </button>
+            </div>
           </div>
 
-          {/* CAMERA FEED WITH SPECIAL AI OCR BUTTON */}
           {activeMode === 'camera' && (
             <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-6 flex flex-col items-center space-y-4">
               <div className="relative w-full max-w-md aspect-square bg-slate-950 rounded-2xl overflow-hidden border border-slate-800 flex items-center justify-center shadow-xl">
@@ -672,8 +796,10 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                     </div>
 
                     <div className="absolute bottom-4 left-0 right-0 text-center px-3">
-                      <span className="bg-slate-950/85 text-emerald-400 px-3 py-1 rounded-full text-[11px] font-mono border border-emerald-500/30">
-                        Наведите камеру на штрих-код или накладную
+                      <span className="bg-slate-950/85 text-emerald-400 px-3 py-1 rounded-lg text-[11px] font-mono border border-emerald-500/30">
+                        {autoLabelOcrOnScan
+                          ? 'Наведите на штрих-код и текст накладной'
+                          : 'Наведите камеру на штрих-код'}
                       </span>
                     </div>
                   </div>
@@ -683,7 +809,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                   <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center space-y-2 z-20 p-4 text-center">
                     <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin" />
                     <span className="text-xs text-white font-semibold">
-                      Анализ накладной: распознаём имя получателя...
+                      Распознаём трек, имя получателя и телефон...
                     </span>
                   </div>
                 )}
@@ -721,7 +847,6 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 )}
               </div>
 
-              {/* SNAPSHOT AI OCR BUTTON (CRITICAL FOR CHINESE LABELS) */}
               {cameraActive && (
                 <div className="flex flex-col items-center gap-3 w-full max-w-md">
                   <button
@@ -730,7 +855,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                     className="w-full min-h-[48px] flex items-center justify-center gap-2 px-4 py-3 bg-gradient-to-r from-emerald-400 to-teal-400 active:scale-[0.98] hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-bold text-xs rounded-xl shadow-lg transition-transform cursor-pointer"
                   >
                     <ScanText className="w-4 h-4 shrink-0" />
-                    <span>Сфотографировать этикетку и определить получателя</span>
+                    <span>Сфотографировать этикетку целиком</span>
                   </button>
 
                   <div className="flex items-center gap-2.5 flex-wrap justify-center w-full">
@@ -779,19 +904,16 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
             </div>
           )}
 
-          {/* CHINESE SHIPPING PRESETS (FOR QUICK 1-CLICK TESTING) */}
           {activeMode === 'china_presets' && (
             <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                    <ScanText className="w-4 h-4 text-emerald-400" />
-                    <span>Примеры китайских накладных с именами получателей</span>
-                  </h4>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Нажмите на любой образец, чтобы увидеть как имя получателя и трек-номер автоматически заполняются в реестре:
-                  </p>
-                </div>
+              <div>
+                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                  <ScanText className="w-4 h-4 text-emerald-400" />
+                  <span>Примеры китайских накладных с именами и телефонами</span>
+                </h4>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Нажмите «Принять груз» — подставятся страна, карго-код, имя, телефон и количество мест:
+                </p>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -802,10 +924,8 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="font-bold text-xs text-white">
-                          {preset.title}
-                        </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                        <span className="font-bold text-xs text-white">{preset.title}</span>
+                        <span className="text-[10px] font-mono text-emerald-400">
                           {preset.provider}
                         </span>
                       </div>
@@ -815,15 +935,18 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between">
-                      <div className="text-[11px] text-purple-300 font-medium flex items-center gap-1">
-                        <User className="w-3.5 h-3.5 text-purple-400" />
-                        <span>Получатель: {preset.data.recipientName}</span>
+                    <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                      <div className="text-[11px] text-purple-300 font-medium flex items-center gap-1 min-w-0 truncate">
+                        <User className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                        <span className="truncate">
+                          {preset.data.clientCode ? `${preset.data.clientCode} · ` : ''}
+                          {preset.data.recipientName}
+                        </span>
                       </div>
 
                       <button
                         onClick={() => applyParsedLabel(preset.data)}
-                        className="px-4 min-h-[44px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+                        className="px-4 min-h-[44px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 text-xs font-bold rounded-xl transition-colors cursor-pointer shrink-0"
                       >
                         Принять груз
                       </button>
@@ -834,7 +957,6 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
             </div>
           )}
 
-          {/* UPLOAD MODE */}
           {activeMode === 'upload' && (
             <div
               onDragOver={(e) => {
@@ -860,7 +982,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 Фото этикетки с телефона
               </h4>
               <p className="text-xs text-slate-400 max-w-sm mb-5">
-                Выберите снимок из галереи или сфотографируйте накладную — приложение само определит получателя и трек-номер.
+                Выберите снимок из галереи или сфотографируйте накладную — приложение определит получателя, телефон, код и трек-номер.
               </p>
               <label className="inline-flex items-center justify-center px-5 min-h-[48px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 text-xs font-bold rounded-xl cursor-pointer transition-colors shadow-sm">
                 <span>Выбрать фото или снять на камеру</span>
@@ -878,18 +1000,17 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
             </div>
           )}
 
-          {/* MANUAL INPUT MODE */}
           {activeMode === 'manual' && (
             <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-6">
               <label className="block text-xs font-medium text-slate-300 mb-2">
-                Введите трек-номер посылки из Китая (LP..., YT..., SF...):
+                Введите трек-номер посылки из Китая (4658..., LP..., YT..., SF...):
               </label>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
                   type="text"
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value)}
-                  placeholder="Например: LP005829183719CN"
+                  placeholder="Например: 465837303070476"
                   className="flex-1 min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
                 />
                 <button
@@ -905,17 +1026,18 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
           )}
         </div>
       ) : (
-        /* INTAKE / REGISTRATION CARD (AUTOFILLED WITH RECIPIENT FROM LABEL) */
-        <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 sm:p-6 shadow-2xl animate-fade-in space-y-4 sm:space-y-5">
+        /* INTAKE / REGISTRATION CARD */
+        <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 sm:p-6 shadow-2xl space-y-4 sm:space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
             <div className="flex items-center gap-3 min-w-0">
               <div className="text-4xl shrink-0">{detectedCountry.flag}</div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider">
+                <div className="flex items-center gap-2 flex-wrap text-xs font-mono">
+                  <span className="font-bold text-emerald-400 uppercase tracking-wider">
                     {detectedCountry.name}
                   </span>
-                  <span className="text-xs text-slate-500 font-mono">[{detectedFormat}]</span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-slate-400">{detectedCountry.source || detectedFormat}</span>
                 </div>
                 <h3 className="text-lg sm:text-xl font-bold text-white font-mono mt-0.5 break-all">
                   Трек: {detectedCode}
@@ -931,105 +1053,107 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
             </button>
           </div>
 
+          {isBackgroundOcr && (
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+              <span>Читаем имя получателя, карго-код и телефон с фото этикетки...</span>
+            </div>
+          )}
+
           <form onSubmit={handleSaveToInventory} className="space-y-4 text-xs">
-            {/* Action Selector: Приход vs Отдал */}
+            {/* Status Selector */}
             <div>
               <label className="block text-slate-300 font-semibold mb-2">
-                Какое действие совершить с грузом:
+                Статус приёмки:
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setStatus('inbound')}
-                  className={`p-3 min-h-[54px] rounded-xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
-                    status === 'inbound'
-                      ? 'bg-blue-500/20 border-blue-500 text-blue-300 font-bold shadow-sm'
-                      : 'bg-slate-950 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <div className="text-sm">📥 Приход</div>
-                  <div className="text-[10px] text-slate-500">Принять из Китая</div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setStatus('in_stock')}
-                  className={`p-3 min-h-[54px] rounded-xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
-                    status === 'in_stock'
-                      ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 font-bold shadow-sm'
-                      : 'bg-slate-950 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <div className="text-sm">📦 На склад</div>
-                  <div className="text-[10px] text-slate-500">Положить на остаток</div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setStatus('dispatched')}
-                  className={`p-3 min-h-[54px] rounded-xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
-                    status === 'dispatched'
-                      ? 'bg-amber-500/20 border-amber-500 text-amber-300 font-bold shadow-sm'
-                      : 'bg-slate-950 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <div className="text-sm">📤 Выход</div>
-                  <div className="text-[10px] text-slate-500">Отгрузка со склада</div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setStatus('delivered')}
-                  className={`p-3 min-h-[54px] rounded-xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
-                    status === 'delivered'
-                      ? 'bg-purple-500/20 border-purple-500 text-purple-300 font-bold shadow-sm'
-                      : 'bg-slate-950 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  <div className="text-sm">🤝 Сразу Отдал</div>
-                  <div className="text-[10px] text-slate-500">Вручить получателю</div>
-                </button>
+                {[
+                  { id: 'inbound' as ItemStatus, title: '📥 Приход', sub: 'Принять из Китая', active: 'bg-blue-500/20 border-blue-500 text-blue-300' },
+                  { id: 'in_stock' as ItemStatus, title: '📦 На склад', sub: 'На полку выдачи', active: 'bg-emerald-500/20 border-emerald-500 text-emerald-300' },
+                  { id: 'dispatched' as ItemStatus, title: '📤 Выход', sub: 'Отгрузка в путь', active: 'bg-amber-500/20 border-amber-500 text-amber-300' },
+                  { id: 'delivered' as ItemStatus, title: '🤝 Сразу отдал', sub: 'Вручить клиенту', active: 'bg-purple-500/20 border-purple-500 text-purple-300' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStatus(opt.id)}
+                    className={`p-3 min-h-[54px] rounded-xl border text-left cursor-pointer transition-all active:scale-[0.98] ${
+                      status === opt.id
+                        ? `${opt.active} font-bold shadow-sm`
+                        : 'bg-slate-950 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <div className="text-sm">{opt.title}</div>
+                    <div className="text-[10px] text-slate-500">{opt.sub}</div>
+                  </button>
+                ))}
               </div>
             </div>
 
-            {/* Recipient & Product details (Highlighted Recipient auto-extracted) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Recipient, Phone & Cargo Code */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="p-3 bg-purple-950/25 border border-purple-500/40 rounded-xl space-y-1.5">
                 <label className="block text-purple-300 font-bold text-xs flex items-center gap-1.5">
                   <User className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                  <span>Получатель на посылке (To / Consignee):</span>
+                  <span>Получатель:</span>
                 </label>
                 <input
                   type="text"
                   value={recipient}
                   onChange={(e) => setRecipient(e.target.value)}
-                  placeholder="Например: IVANOV IVAN"
-                  className="w-full min-h-[44px] bg-slate-950 border border-purple-500/50 rounded-xl px-3.5 py-2 text-base sm:text-xs text-white font-medium focus:outline-none focus:border-purple-400"
+                  placeholder="Marina / Иванов"
+                  className="w-full min-h-[44px] bg-slate-950 border border-purple-500/50 rounded-xl px-3 py-2 text-base sm:text-xs text-white font-medium focus:outline-none focus:border-purple-400"
                 />
-                <span className="text-[10px] text-slate-400 block">
-                  Попадёт в Excel в колонку «Кому отдал (Получатель)».
-                </span>
               </div>
 
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">
-                  Наименование товара:
+              <div className="p-3 bg-[#25D366]/10 border border-[#25D366]/35 rounded-xl space-y-1.5">
+                <label className="block text-[#25D366] font-bold text-xs flex items-center gap-1.5">
+                  <Phone className="w-3.5 h-3.5 shrink-0" />
+                  <span>Телефон WhatsApp:</span>
+                </label>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="87073512073"
+                  className="w-full min-h-[44px] bg-slate-950 border border-[#25D366]/40 rounded-xl px-3 py-2 text-base sm:text-xs text-white font-mono focus:outline-none focus:border-[#25D366]"
+                />
+              </div>
+
+              <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-1.5">
+                <label className="block text-slate-300 font-bold text-xs flex items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Карго-код клиента:</span>
                 </label>
                 <input
                   type="text"
-                  required
-                  value={productName}
-                  onChange={(e) => setProductName(e.target.value)}
-                  placeholder="Например: Смартфон, Одежда"
-                  className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+                  value={clientCode}
+                  onChange={(e) => setClientCode(e.target.value.toUpperCase())}
+                  placeholder="BKS1"
+                  className="w-full min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-base sm:text-xs text-emerald-300 font-mono uppercase focus:outline-none focus:border-emerald-400"
                 />
               </div>
             </div>
 
-            {/* Numbers: Quantity, Weight, Price */}
-            <div className="grid grid-cols-3 gap-2.5">
+            {/* Product name */}
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">
+                Наименование товара:
+              </label>
+              <input
+                type="text"
+                required
+                value={productName}
+                onChange={(e) => setProductName(e.target.value)}
+                placeholder="Сборное карго, одежда, электроника..."
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            {/* Quantity, Weight, Calculated Price & Currency */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div>
-                <label className="block text-slate-400 mb-1">Кол-во (шт):</label>
+                <label className="block text-slate-400 mb-1">Мест / шт:</label>
                 <input
                   type="number"
                   min="1"
@@ -1039,25 +1163,55 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Вес (кг):</label>
+                <label className="block text-slate-400 mb-1">
+                  Вес (кг · ${tariffSettings.ratePerKgUsd}):
+                </label>
                 <input
                   type="number"
-                  step="0.1"
+                  step="0.05"
+                  min="0"
                   value={weightKg}
-                  onChange={(e) => setWeightKg(e.target.value)}
+                  onChange={(e) => applyWeightWithTariff(e.target.value)}
                   placeholder="0.5"
                   className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
                 />
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Цена (руб):</label>
+                <label className="block text-slate-400 mb-1">
+                  Стоимость ({getCurrencySymbol(currency)}):
+                </label>
                 <input
                   type="number"
+                  min="0"
                   value={price}
                   onChange={(e) => setPrice(e.target.value)}
-                  placeholder="0"
-                  className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                  placeholder="Авто по весу"
+                  className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-emerald-300 font-mono focus:outline-none focus:border-emerald-400"
                 />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Валюта / Оплата:</label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={currency}
+                    onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                    className="w-20 min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-2 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                  >
+                    <option value="KZT">₸</option>
+                    <option value="RUB">₽</option>
+                    <option value="USD">$</option>
+                    <option value="CNY">¥</option>
+                  </select>
+                  <select
+                    value={paymentStatus}
+                    onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
+                    className="flex-1 min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-2 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+                  >
+                    <option value="unpaid">Долг</option>
+                    <option value="paid">Оплачено</option>
+                    <option value="partial">Частично</option>
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -1074,22 +1228,21 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Примечание / Трекинг:</label>
+                <label className="block text-slate-400 mb-1">Примечание:</label>
                 <input
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Карго Гуанчжоу / Авиадоставка"
+                  placeholder="Карго Иу / Авиа"
                   className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
                 />
               </div>
             </div>
 
-            {/* Submit button */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-800">
               <div className="text-slate-400 flex items-center gap-1.5">
                 <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Автоматически сохранится для Excel и WhatsApp</span>
+                <span>Сохранится для Excel, CSV и облачной базы</span>
               </div>
 
               <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -1105,7 +1258,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                   className="min-h-[48px] px-6 py-2.5 bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 font-bold rounded-xl cursor-pointer flex items-center justify-center gap-2 shadow-lg"
                 >
                   <PackagePlus className="w-4 h-4" />
-                  <span>Сохранить в Складской Реестр</span>
+                  <span>Сохранить в реестр</span>
                 </button>
               </div>
             </div>

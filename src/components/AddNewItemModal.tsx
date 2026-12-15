@@ -1,16 +1,26 @@
 import React, { useState } from 'react';
-import { InventoryItem, ItemStatus } from '../types/inventory';
-import { X, Plus, Package, Globe2 } from 'lucide-react';
+import {
+  CurrencyCode,
+  InventoryItem,
+  ItemStatus,
+  PaymentStatus,
+  WarehouseTariffSettings,
+} from '../types/inventory';
+import { X, Plus, Package } from 'lucide-react';
 import { KNOWN_COUNTRIES, detectCountryFromBarcode } from '../utils/barcodeCountryDetector';
+import { calculateTariffCost } from '../utils/inventoryStorage';
+import { normalizeWhatsAppPhone } from '../utils/excelService';
 
 interface AddNewItemModalProps {
   isOpen: boolean;
+  tariffSettings: WarehouseTariffSettings;
   onClose: () => void;
   onAdd: (item: InventoryItem) => void;
 }
 
 export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
   isOpen,
+  tariffSettings,
   onClose,
   onAdd,
 }) => {
@@ -24,7 +34,11 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
   const [quantity, setQuantity] = useState(1);
   const [weightKg, setWeightKg] = useState('');
   const [price, setPrice] = useState('');
+  const [currency, setCurrency] = useState<CurrencyCode>(tariffSettings.defaultCurrency);
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('unpaid');
   const [recipient, setRecipient] = useState('');
+  const [phone, setPhone] = useState('');
+  const [clientCode, setClientCode] = useState('');
   const [warehouseLocation, setWarehouseLocation] = useState('Стеллаж A-01');
   const [notes, setNotes] = useState('');
 
@@ -39,25 +53,39 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
     }
   };
 
+  const handleWeightChange = (val: string) => {
+    setWeightKg(val);
+    const w = parseFloat(val);
+    if (tariffSettings.autoCalculateCost && !Number.isNaN(w) && w > 0) {
+      setPrice(String(calculateTariffCost(w, tariffSettings)));
+      setCurrency(tariffSettings.defaultCurrency);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
 
+    const numericPrice = price ? Number(price) : undefined;
     const newItem: InventoryItem = {
       id: `manual_${Date.now()}`,
       barcode: barcode.trim() || `CARGO-${Date.now().toString().slice(-6)}`,
       name: name.trim(),
       country,
-      countryCode: 'CUSTOM',
+      countryCode: country === 'Китай' ? 'CN' : 'CUSTOM',
       flag,
       status,
       quantity: Number(quantity) || 1,
       weightKg: weightKg ? Number(weightKg) : undefined,
-      price: price ? Number(price) : undefined,
-      currency: 'RUB',
+      price: numericPrice,
+      currency,
+      paymentStatus,
+      paidAmount: paymentStatus === 'paid' && numericPrice ? numericPrice : 0,
       inboundDate: new Date().toISOString(),
       outboundDate: status === 'delivered' ? new Date().toISOString() : undefined,
       recipient: recipient.trim(),
+      phone: normalizeWhatsAppPhone(phone) || undefined,
+      clientCode: clientCode.trim().toUpperCase() || undefined,
       warehouseLocation: warehouseLocation.trim(),
       notes: notes.trim(),
       history: [
@@ -65,7 +93,10 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
           id: `h_${Date.now()}`,
           timestamp: new Date().toISOString(),
           action: status === 'delivered' ? 'handed_over' : 'arrival',
-          statusLabel: status === 'delivered' ? `Отдал: ${recipient || 'Клиент'}` : `Принят на склад (${country})`,
+          statusLabel:
+            status === 'delivered'
+              ? `Отдал: ${recipient || 'Клиент'}`
+              : `Принят на склад (${country})`,
           quantity: Number(quantity) || 1,
           recipient: recipient.trim() || undefined,
         },
@@ -77,9 +108,8 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm">
       <div className="bg-slate-900 border-t sm:border border-slate-800 rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 space-y-4 shadow-2xl overflow-y-auto max-h-[92dvh]">
-        {/* Mobile grab handle */}
         <div className="w-10 h-1 rounded-full bg-slate-700 mx-auto -mt-1 sm:hidden" />
 
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
@@ -101,13 +131,13 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           <div>
             <label className="block text-slate-300 font-medium mb-1">
-              Штрих-код / Номер накладной:
+              Штрих-код / Трек-номер:
             </label>
             <input
               type="text"
               value={barcode}
               onChange={(e) => handleBarcodeChange(e.target.value)}
-              placeholder="LP00... (Китай), 690..., 00123... или трек"
+              placeholder="465837303070476, LP00..., YT..."
               className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
             />
           </div>
@@ -122,7 +152,7 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Смартфон, одежда, автозапчасти..."
+                placeholder="Сборное карго, одежда, электроника..."
                 className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
@@ -149,36 +179,40 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
-              <label className="block text-slate-300 font-medium mb-1">Статус движения:</label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as any)}
-                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
-              >
-                <option value="inbound">📥 Приход (Поступил)</option>
-                <option value="in_stock">📦 На Складе</option>
-                <option value="dispatched">📤 Выход (Отгружен)</option>
-                <option value="delivered">🤝 Отдал Клиенту</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-slate-300 font-medium mb-1">
-                {status === 'delivered' ? 'Кому отдал:' : 'Получатель:'}
-              </label>
+              <label className="block text-slate-300 font-medium mb-1">Получатель:</label>
               <input
                 type="text"
                 value={recipient}
                 onChange={(e) => setRecipient(e.target.value)}
-                placeholder="ФИО клиента"
-                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+                placeholder="Имя клиента"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Телефон WhatsApp:</label>
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="87073512073"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-[#25D366]"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Карго-код:</label>
+              <input
+                type="text"
+                value={clientCode}
+                onChange={(e) => setClientCode(e.target.value.toUpperCase())}
+                placeholder="BKS1"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-emerald-300 font-mono uppercase focus:outline-none focus:border-emerald-400"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
               <label className="block text-slate-400 mb-1">Кол-во (шт):</label>
               <input
@@ -193,26 +227,61 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
               <label className="block text-slate-400 mb-1">Вес (кг):</label>
               <input
                 type="number"
-                step="0.1"
+                step="0.05"
                 value={weightKg}
-                onChange={(e) => setWeightKg(e.target.value)}
+                onChange={(e) => handleWeightChange(e.target.value)}
                 placeholder="0.0"
                 className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">Цена (руб):</label>
+              <label className="block text-slate-400 mb-1">Стоимость:</label>
               <input
                 type="number"
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
-                placeholder="0"
-                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                placeholder="Авто"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-emerald-300 font-mono focus:outline-none focus:border-emerald-400"
               />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Валюта / Оплата:</label>
+              <div className="flex gap-1">
+                <select
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                  className="w-16 min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-1.5 py-2 text-base sm:text-xs text-slate-200 font-mono"
+                >
+                  <option value="KZT">₸</option>
+                  <option value="RUB">₽</option>
+                  <option value="USD">$</option>
+                </select>
+                <select
+                  value={paymentStatus}
+                  onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
+                  className="flex-1 min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-1.5 py-2 text-base sm:text-xs text-slate-200"
+                >
+                  <option value="unpaid">Долг</option>
+                  <option value="paid">Опл</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">Статус:</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as ItemStatus)}
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+              >
+                <option value="inbound">📥 Приход</option>
+                <option value="in_stock">📦 На Складе</option>
+                <option value="dispatched">📤 Выход</option>
+                <option value="delivered">🤝 Отдал</option>
+              </select>
+            </div>
             <div>
               <label className="block text-slate-400 mb-1">Место на складе:</label>
               <input
@@ -220,7 +289,7 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 value={warehouseLocation}
                 onChange={(e) => setWarehouseLocation(e.target.value)}
                 placeholder="Стеллаж A-01"
-                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
             <div>
@@ -229,8 +298,8 @@ export const AddNewItemModal: React.FC<AddNewItemModalProps> = ({
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Партия, проверка"
-                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+                placeholder="Партия, рейс"
+                className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
               />
             </div>
           </div>

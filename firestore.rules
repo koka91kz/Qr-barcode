@@ -1,0 +1,325 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 16 && code.matches('^[A-Z0-9]{6,12}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(uid) {
+      return isEmailVerified() && request.auth.uid == uid;
+    }
+
+    function isWarehouseOwner(warehouseId) {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/warehouses/$(warehouseId)) &&
+        get(/databases/$(database)/documents/warehouses/$(warehouseId)).data.ownerId == request.auth.uid;
+    }
+
+    function isWarehouseMember(warehouseId) {
+      return isEmailVerified() && (
+        exists(/databases/$(database)/documents/warehouses/$(warehouseId)/members/$(request.auth.uid)) ||
+        isWarehouseOwner(warehouseId)
+      );
+    }
+
+    // Entity Validators
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'activeWarehouseId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeWarehouseId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isValidId(data.activeWarehouseId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWarehouse(data) {
+      return data.keys().hasAll(['id', 'name', 'ownerId', 'inviteCode', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'ownerId', 'inviteCode', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isValidId(data.ownerId) &&
+        isValidInviteCode(data.inviteCode) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWarehouseMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'inviteCodeUsed', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.role in ['owner', 'staff'] &&
+        (!('inviteCodeUsed' in data) || (data.inviteCodeUsed is string && data.inviteCodeUsed.size() <= 16)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['code', 'warehouseId', 'ownerId', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'warehouseId', 'ownerId', 'active', 'createdAt', 'updatedAt']) &&
+        isValidInviteCode(data.code) &&
+        isValidId(data.warehouseId) &&
+        isValidId(data.ownerId) &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTariffSettings(data) {
+      return data.keys().hasAll(['ratePerKgUsd', 'usdToKzt', 'usdToRub', 'defaultCurrency', 'autoCalculateCost', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['ratePerKgUsd', 'usdToKzt', 'usdToRub', 'defaultCurrency', 'autoCalculateCost', 'updatedBy', 'updatedAt']) &&
+        data.ratePerKgUsd is number && data.ratePerKgUsd >= 0 && data.ratePerKgUsd <= 10000 &&
+        data.usdToKzt is number && data.usdToKzt >= 1 && data.usdToKzt <= 100000 &&
+        data.usdToRub is number && data.usdToRub >= 1 && data.usdToRub <= 100000 &&
+        data.defaultCurrency in ['KZT', 'RUB', 'USD'] &&
+        data.autoCalculateCost is bool &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidParcelHistory(history) {
+      return history is list &&
+        history.size() <= 30 &&
+        (history.size() == 0 || (
+          history[0] is map &&
+          history[0].keys().hasAll(['id', 'timestamp', 'action', 'statusLabel', 'quantity']) &&
+          history[0].id is string && history[0].id.size() <= 128 &&
+          history[0].timestamp is string && history[0].timestamp.size() <= 64 &&
+          history[0].action in ['arrival', 'to_stock', 'dispatch', 'handed_over'] &&
+          history[0].statusLabel is string && history[0].statusLabel.size() <= 240 &&
+          history[0].quantity is number && history[0].quantity >= 0
+        ));
+    }
+
+    function isValidParcel(data) {
+      return data.keys().hasAll([
+          'id', 'barcode', 'name', 'country', 'countryCode', 'flag',
+          'status', 'quantity', 'currency', 'inboundDate', 'history',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'barcode', 'name', 'country', 'countryCode', 'flag',
+          'status', 'quantity', 'weightKg', 'price', 'currency',
+          'inboundDate', 'outboundDate', 'recipient', 'phone', 'clientCode',
+          'paymentStatus', 'paidAmount', 'warehouseLocation', 'notes', 'history',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.barcode is string && data.barcode.size() >= 1 && data.barcode.size() <= 120 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 240 &&
+        data.country is string && data.country.size() <= 80 &&
+        data.countryCode is string && data.countryCode.size() <= 16 &&
+        data.flag is string && data.flag.size() <= 16 &&
+        data.status in ['inbound', 'in_stock', 'dispatched', 'delivered'] &&
+        data.quantity is number && data.quantity >= 1 && data.quantity <= 1000000 &&
+        (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 100000)) &&
+        (!('price' in data) || (data.price is number && data.price >= 0 && data.price <= 100000000)) &&
+        data.currency in ['RUB', 'KZT', 'USD', 'CNY', 'EUR'] &&
+        data.inboundDate is string && data.inboundDate.size() <= 64 &&
+        (!('outboundDate' in data) || (data.outboundDate is string && data.outboundDate.size() <= 64)) &&
+        (!('recipient' in data) || (data.recipient is string && data.recipient.size() <= 200)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('clientCode' in data) || (data.clientCode is string && data.clientCode.size() <= 60)) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'partial', 'paid']) &&
+        (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000)) &&
+        (!('warehouseLocation' in data) || (data.warehouseLocation is string && data.warehouseLocation.size() <= 120)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        isValidParcelHistory(data.history) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // 1. User Profiles (PII Isolated to Owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isOwnerUid(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwnerUid(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'activeWarehouseId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 2. Shared Warehouses
+    match /warehouses/{warehouseId} {
+      allow get: if isValidId(warehouseId) && isWarehouseMember(warehouseId);
+      allow list: if isEmailVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(warehouseId) &&
+        isEmailVerified() &&
+        isValidWarehouse(incoming()) &&
+        incoming().id == warehouseId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(warehouseId) &&
+        isWarehouseOwner(warehouseId) &&
+        isValidWarehouse(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'inviteCode', 'updatedAt']);
+      allow delete: if isValidId(warehouseId) && isWarehouseOwner(warehouseId);
+
+      // 3. Warehouse Members Subcollection
+      match /members/{memberUid} {
+        allow get: if isValidId(warehouseId) && isValidId(memberUid) &&
+          (isWarehouseOwner(warehouseId) || isOwnerUid(memberUid));
+        allow list: if isValidId(warehouseId) && isEmailVerified() &&
+          (isWarehouseOwner(warehouseId) || resource.data.uid == request.auth.uid);
+        allow create: if isValidId(warehouseId) &&
+          isValidId(memberUid) &&
+          isOwnerUid(memberUid) &&
+          isValidWarehouseMember(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().createdAt == request.time && (
+            // Owner bootstrapping self
+            (incoming().role == 'owner' &&
+              exists(/databases/$(database)/documents/warehouses/$(warehouseId)) &&
+              get(/databases/$(database)/documents/warehouses/$(warehouseId)).data.ownerId == request.auth.uid) ||
+            // Staff joining via active invite code
+            (incoming().role == 'staff' &&
+              'inviteCodeUsed' in incoming() &&
+              isValidInviteCode(incoming().inviteCodeUsed) &&
+              exists(/databases/$(database)/documents/invites/$(incoming().inviteCodeUsed)) &&
+              get(/databases/$(database)/documents/invites/$(incoming().inviteCodeUsed)).data.warehouseId == warehouseId &&
+              get(/databases/$(database)/documents/invites/$(incoming().inviteCodeUsed)).data.active == true)
+          );
+        allow update: if false;
+        allow delete: if isValidId(warehouseId) && isValidId(memberUid) && (
+          isWarehouseOwner(warehouseId) ||
+          (isOwnerUid(memberUid) && existing().role != 'owner')
+        );
+      }
+
+      // 4. Shared Tariff Settings
+      match /settings/{settingId} {
+        allow get: if isValidId(warehouseId) && settingId == 'tariff' && isWarehouseMember(warehouseId);
+        allow list: if false;
+        allow create: if isValidId(warehouseId) && settingId == 'tariff' &&
+          isWarehouseMember(warehouseId) &&
+          isValidTariffSettings(incoming()) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(warehouseId) && settingId == 'tariff' &&
+          isWarehouseMember(warehouseId) &&
+          isValidTariffSettings(incoming()) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'ratePerKgUsd', 'usdToKzt', 'usdToRub', 'defaultCurrency',
+            'autoCalculateCost', 'updatedBy', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // 5. Warehouse Parcels Subcollection (PII Protected to Warehouse Members)
+      match /parcels/{parcelId} {
+        allow get: if isValidId(warehouseId) && isValidId(parcelId) && isWarehouseMember(warehouseId);
+        allow list: if isValidId(warehouseId) && isWarehouseMember(warehouseId);
+        allow create: if isValidId(warehouseId) &&
+          isValidId(parcelId) &&
+          isWarehouseMember(warehouseId) &&
+          isValidParcel(incoming()) &&
+          incoming().id == parcelId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(warehouseId) &&
+          isValidId(parcelId) &&
+          isWarehouseMember(warehouseId) &&
+          isValidParcel(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Owner override (can correct any delivered or active parcel)
+            isWarehouseOwner(warehouseId) ||
+            // Action: Update active parcel before delivery
+            (existing().status != 'delivered' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'country', 'countryCode', 'flag', 'status', 'quantity',
+                'weightKg', 'price', 'currency', 'outboundDate', 'recipient',
+                'phone', 'clientCode', 'paymentStatus', 'paidAmount',
+                'warehouseLocation', 'notes', 'history', 'updatedAt'
+              ])) ||
+            // Action: Settle payment after delivery (terminal state locked)
+            (existing().status == 'delivered' &&
+              incoming().status == 'delivered' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'paymentStatus', 'paidAmount', 'notes', 'updatedAt'
+              ]))
+          );
+        allow delete: if isValidId(warehouseId) &&
+          isValidId(parcelId) &&
+          isWarehouseMember(warehouseId);
+      }
+    }
+
+    // 6. Invite Lookup Codes (Exact ID Get Only — No Scraping)
+    match /invites/{inviteCode} {
+      allow get: if isValidInviteCode(inviteCode) && isEmailVerified();
+      allow list: if false;
+      allow create: if isValidInviteCode(inviteCode) &&
+        isEmailVerified() &&
+        isValidInvite(incoming()) &&
+        incoming().code == inviteCode &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/warehouses/$(incoming().warehouseId)) &&
+        get(/databases/$(database)/documents/warehouses/$(incoming().warehouseId)).data.ownerId == request.auth.uid;
+      allow update: if isValidInviteCode(inviteCode) &&
+        isEmailVerified() &&
+        existing().ownerId == request.auth.uid &&
+        isValidInvite(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().warehouseId == existing().warehouseId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']);
+      allow delete: if isValidInviteCode(inviteCode) &&
+        isEmailVerified() &&
+        existing().ownerId == request.auth.uid;
+    }
+  }
+}

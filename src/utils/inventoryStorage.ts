@@ -1,33 +1,159 @@
-import { InventoryItem, InventoryStats, ItemStatus, ItemMovementLog } from '../types/inventory';
-import { detectCountryFromBarcode } from './barcodeCountryDetector';
+import {
+  CurrencyCode,
+  InventoryItem,
+  InventoryStats,
+  WarehouseTariffSettings,
+} from '../types/inventory';
 
 const STORAGE_KEY = 'cargo_inventory_items_v2';
+const TARIFF_KEY = 'cargo_tariff_settings_v1';
+
+export const DEFAULT_TARIFF_SETTINGS: WarehouseTariffSettings = {
+  ratePerKgUsd: 4.5,
+  usdToKzt: 500,
+  usdToRub: 98,
+  defaultCurrency: 'KZT',
+  autoCalculateCost: true,
+};
+
+export function loadTariffSettings(): WarehouseTariffSettings {
+  try {
+    const raw = localStorage.getItem(TARIFF_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ratePerKgUsd: Number(parsed.ratePerKgUsd) >= 0 ? Number(parsed.ratePerKgUsd) : DEFAULT_TARIFF_SETTINGS.ratePerKgUsd,
+        usdToKzt: Number(parsed.usdToKzt) >= 1 ? Number(parsed.usdToKzt) : DEFAULT_TARIFF_SETTINGS.usdToKzt,
+        usdToRub: Number(parsed.usdToRub) >= 1 ? Number(parsed.usdToRub) : DEFAULT_TARIFF_SETTINGS.usdToRub,
+        defaultCurrency:
+          parsed.defaultCurrency === 'RUB' || parsed.defaultCurrency === 'USD'
+            ? parsed.defaultCurrency
+            : 'KZT',
+        autoCalculateCost: parsed.autoCalculateCost !== false,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_TARIFF_SETTINGS;
+}
+
+export function saveTariffSettings(settings: WarehouseTariffSettings): void {
+  try {
+    localStorage.setItem(TARIFF_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore
+  }
+}
+
+export function calculateTariffCost(
+  weightKg: number,
+  settings: WarehouseTariffSettings
+): number {
+  if (!Number.isFinite(weightKg) || weightKg <= 0) return 0;
+  const usdCost = weightKg * (settings.ratePerKgUsd || 0);
+  if (settings.defaultCurrency === 'USD') {
+    return Math.round(usdCost * 100) / 100;
+  }
+  if (settings.defaultCurrency === 'RUB') {
+    return Math.round(usdCost * (settings.usdToRub || 98));
+  }
+  return Math.round(usdCost * (settings.usdToKzt || 500));
+}
+
+export function getCurrencySymbol(currency?: CurrencyCode | string): string {
+  switch (currency) {
+    case 'KZT':
+      return '₸';
+    case 'USD':
+      return '$';
+    case 'CNY':
+      return '¥';
+    case 'EUR':
+      return '€';
+    default:
+      return '₽';
+  }
+}
+
+export function formatMoney(amount: number | undefined, currency?: CurrencyCode | string): string {
+  if (amount === undefined || amount === null || Number.isNaN(amount)) return '0';
+  return `${Math.round(amount).toLocaleString('ru-RU')} ${getCurrencySymbol(currency)}`;
+}
+
+export function extractNormalizedPhone(item: Pick<InventoryItem, 'phone' | 'recipient'>): string {
+  const source = `${item.phone || ''} ${item.recipient || ''}`;
+  const m = source.match(
+    /(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(?:87\d{9}|77\d{9}|1[3-9]\d{9})\b/
+  );
+  if (!m) return '';
+  let digits = m[0].replace(/[^\d]/g, '');
+  if (digits.length === 11 && digits.startsWith('8')) {
+    digits = `7${digits.slice(1)}`;
+  }
+  return digits;
+}
 
 const INITIAL_DEMO_ITEMS: InventoryItem[] = [
   {
+    id: 'item_cn_yunda',
+    barcode: '465837303070476',
+    name: 'Сборное карго (Иу, 3 места)',
+    country: 'Китай',
+    countryCode: 'CN',
+    flag: '🇨🇳',
+    status: 'in_stock',
+    quantity: 3,
+    weightKg: 4.2,
+    price: 9450,
+    currency: 'KZT',
+    inboundDate: new Date().toISOString(),
+    recipient: 'Marina',
+    phone: '77073512073',
+    clientCode: 'BKS1',
+    paymentStatus: 'unpaid',
+    paidAmount: 0,
+    warehouseLocation: 'Стеллаж A-01',
+    notes: 'Yunda Express · 入仓号: BKS1 Marina',
+    history: [
+      {
+        id: 'h_cn_yunda',
+        timestamp: new Date().toISOString(),
+        action: 'arrival',
+        statusLabel: 'Приход из Китая (BKS1 Marina, 3 шт.)',
+        quantity: 3,
+        recipient: 'Marina',
+      },
+    ],
+  },
+  {
     id: 'item_cn_1',
     barcode: 'LP005829183719CN',
-    name: 'Электроника и Смартфон (AliExpress Cainiao)',
+    name: 'Электроника и Смартфон (Cainiao)',
     country: 'Китай',
     countryCode: 'CN',
     flag: '🇨🇳',
     status: 'inbound',
     quantity: 1,
     weightKg: 0.45,
-    price: 18500,
+    price: 2200,
     currency: 'RUB',
     inboundDate: new Date().toISOString(),
-    recipient: 'IVANOV IVAN (Иванов Иван)',
+    recipient: 'Иванов Иван',
+    phone: '79161234567',
+    clientCode: 'MSK01',
+    paymentStatus: 'unpaid',
+    paidAmount: 0,
     warehouseLocation: 'Зона приемки Китая',
-    notes: 'Шэньчжэнь Cainiao Global, получатель распознан с накладной',
+    notes: 'Шэньчжэнь Cainiao Global',
     history: [
       {
         id: 'h_cn_1',
         timestamp: new Date().toISOString(),
         action: 'arrival',
-        statusLabel: 'Приход из Китая (Получатель: IVANOV IVAN)',
+        statusLabel: 'Приход из Китая (Иванов Иван)',
         quantity: 1,
-        recipient: 'IVANOV IVAN (Иванов Иван)',
+        recipient: 'Иванов Иван',
       },
     ],
   },
@@ -39,177 +165,26 @@ const INITIAL_DEMO_ITEMS: InventoryItem[] = [
     countryCode: 'CN',
     flag: '🇨🇳',
     status: 'in_stock',
-    quantity: 3,
+    quantity: 2,
     weightKg: 2.1,
-    price: 8200,
-    currency: 'RUB',
+    price: 4725,
+    currency: 'KZT',
     inboundDate: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-    recipient: 'PETROVA ELENA (Петрова Елена)',
+    recipient: 'Петрова Елена',
+    phone: '77015554433',
+    clientCode: 'ALA22',
+    paymentStatus: 'paid',
+    paidAmount: 4725,
     warehouseLocation: 'Стеллаж B-02',
-    notes: 'Гуанчжоу авиа, получатель распознан с посылки',
+    notes: 'Гуанчжоу авиа',
     history: [
       {
         id: 'h_cn_2',
         timestamp: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
         action: 'arrival',
-        statusLabel: 'Принят на склад (Получатель: PETROVA ELENA)',
-        quantity: 3,
-        recipient: 'PETROVA ELENA (Петрова Елена)',
-      },
-    ],
-  },
-  {
-    id: 'item_cn_3',
-    barcode: 'SF1482930182',
-    name: 'DJI Mini Квадрокоптер и аксессуары (SF Express)',
-    country: 'Китай',
-    countryCode: 'CN',
-    flag: '🇨🇳',
-    status: 'delivered',
-    quantity: 1,
-    weightKg: 1.8,
-    price: 42000,
-    currency: 'RUB',
-    inboundDate: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
-    outboundDate: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-    recipient: 'SMIRNOV ALEKSEY (Смирнов Алексей)',
-    warehouseLocation: 'Выдано',
-    notes: 'Иу карго, успешно вручено клиенту',
-    history: [
-      {
-        id: 'h_cn_3a',
-        timestamp: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
-        action: 'arrival',
-        statusLabel: 'Приход из Китая',
-        quantity: 1,
-      },
-      {
-        id: 'h_cn_3b',
-        timestamp: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-        action: 'handed_over',
-        statusLabel: 'Отдал клиенту SMIRNOV ALEKSEY',
-        quantity: 1,
-        recipient: 'SMIRNOV ALEKSEY (Смирнов Алексей)',
-      },
-    ],
-  },
-  {
-    id: 'item_2',
-    barcode: '690123456789',
-    name: 'DJI Mini Дрон с камерой 4K',
-    country: 'Китай',
-    countryCode: 'CN',
-    flag: '🇨🇳',
-    status: 'in_stock',
-    quantity: 12,
-    weightKg: 4.8,
-    price: 36500,
-    currency: 'RUB',
-    inboundDate: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-    warehouseLocation: 'Стеллаж B-12',
-    notes: 'Шэньчжэнь, карго авиаперевозка',
-    history: [
-      {
-        id: 'h2',
-        timestamp: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-        action: 'arrival',
-        statusLabel: 'Приход из Китая',
-        quantity: 12,
-      },
-    ],
-  },
-  {
-    id: 'item_3',
-    barcode: '460700123456',
-    name: 'Комплект промышленной фурнитуры и крепежа',
-    country: 'Россия',
-    countryCode: 'RU',
-    flag: '🇷🇺',
-    status: 'inbound',
-    quantity: 50,
-    weightKg: 28.5,
-    price: 14500,
-    currency: 'RUB',
-    inboundDate: new Date().toISOString(),
-    warehouseLocation: 'Зона приемки',
-    notes: 'Поставка из Москвы, ожидает размещения на складе',
-    history: [
-      {
-        id: 'h3',
-        timestamp: new Date().toISOString(),
-        action: 'arrival',
-        statusLabel: 'Приход из России',
-        quantity: 50,
-      },
-    ],
-  },
-  {
-    id: 'item_4',
-    barcode: '868123456789',
-    name: 'Текстиль премиум класса (Хлопок 100%)',
-    country: 'Турция',
-    countryCode: 'TR',
-    flag: '🇹🇷',
-    status: 'delivered',
-    quantity: 8,
-    weightKg: 15.0,
-    price: 24000,
-    currency: 'RUB',
-    inboundDate: new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString(),
-    outboundDate: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-    recipient: 'ИП Смирнов А.В. (Курьер CDEK)',
-    warehouseLocation: 'Выдано',
-    notes: 'Стамбул карго, полностью оплачено и выдано',
-    history: [
-      {
-        id: 'h4_1',
-        timestamp: new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString(),
-        action: 'arrival',
-        statusLabel: 'Приход из Турции',
-        quantity: 8,
-      },
-      {
-        id: 'h4_2',
-        timestamp: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-        action: 'handed_over',
-        statusLabel: 'Отдал клиенту ИП Смирнов А.В.',
-        quantity: 8,
-        recipient: 'ИП Смирнов А.В. (Курьер CDEK)',
-      },
-    ],
-  },
-  {
-    id: 'item_5',
-    barcode: '400123456789',
-    name: 'Автозапчасти Bosch Оригинал',
-    country: 'Германия',
-    countryCode: 'DE',
-    flag: '🇩🇪',
-    status: 'dispatched',
-    quantity: 4,
-    weightKg: 6.2,
-    price: 42000,
-    currency: 'RUB',
-    inboundDate: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
-    outboundDate: new Date().toISOString(),
-    recipient: 'Автосервис "Драйв" (Отгрузка)',
-    warehouseLocation: 'Зона отгрузки',
-    notes: 'DHL экспресс из Мюнхена',
-    history: [
-      {
-        id: 'h5',
-        timestamp: new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString(),
-        action: 'arrival',
-        statusLabel: 'Приход из Германии',
-        quantity: 4,
-      },
-      {
-        id: 'h5_2',
-        timestamp: new Date().toISOString(),
-        action: 'dispatch',
-        statusLabel: 'Выход со склада / На доставке',
-        quantity: 4,
-        recipient: 'Автосервис "Драйв"',
+        statusLabel: 'Принят на склад (Петрова Елена)',
+        quantity: 2,
+        recipient: 'Петрова Елена',
       },
     ],
   },
@@ -245,10 +220,23 @@ export function calculateInventoryStats(items: InventoryItem[]): InventoryStats 
   let dispatchedCount = 0;
   let deliveredCount = 0;
   let totalQuantity = 0;
+  let totalWeightKg = 0;
+  let unpaidAmount = 0;
+  let paidAmount = 0;
   const countryMap: Record<string, { flag: string; count: number }> = {};
 
   for (const item of items) {
     totalQuantity += item.quantity || 1;
+    totalWeightKg += item.weightKg || 0;
+
+    const itemPrice = item.price || 0;
+    const paid =
+      item.paymentStatus === 'paid'
+        ? itemPrice
+        : Math.min(itemPrice, item.paidAmount || 0);
+    paidAmount += paid;
+    unpaidAmount += Math.max(0, itemPrice - paid);
+
     if (item.status === 'inbound') inboundCount++;
     else if (item.status === 'in_stock') inStockCount++;
     else if (item.status === 'dispatched') dispatchedCount++;
@@ -278,6 +266,9 @@ export function calculateInventoryStats(items: InventoryItem[]): InventoryStats 
     totalQuantity,
     countriesCount: Object.keys(countryMap).length,
     topCountries,
+    totalWeightKg,
+    unpaidAmount,
+    paidAmount,
   };
 }
 
@@ -288,7 +279,9 @@ export function playScanBeep() {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate(45);
     }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     if (!sharedAudioCtx) {

@@ -3,32 +3,60 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
-import { WarehouseHeader } from './components/WarehouseHeader';
+import React, { useState, useEffect, useRef } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { auth } from './firebase';
+import { WarehouseHeader, AppTab } from './components/WarehouseHeader';
 import { CargoScanner } from './components/CargoScanner';
 import { InventoryTable } from './components/InventoryTable';
+import { ClientsView } from './components/ClientsView';
+import { QuickIssueView } from './components/QuickIssueView';
 import { MovementModal } from './components/MovementModal';
 import { AddNewItemModal } from './components/AddNewItemModal';
 import { MovementHistoryView } from './components/MovementHistoryView';
 import { QrGenerator } from './components/QrGenerator';
 import { ExcelExportModal } from './components/ExcelExportModal';
-import { InventoryItem } from './types/inventory';
+import { TariffSettingsModal } from './components/TariffSettingsModal';
+import { CloudSyncModal } from './components/CloudSyncModal';
+import { InventoryItem, WarehouseTariffSettings } from './types/inventory';
 import {
   loadInventory,
   saveInventory,
-  calculateInventoryStats
+  calculateInventoryStats,
+  loadTariffSettings,
+  saveTariffSettings,
 } from './utils/inventoryStorage';
+import {
+  WarehouseInfo,
+  ensureUserWarehouse,
+  signInWithGoogleWarehouse,
+  signOutWarehouse,
+  joinWarehouseByInviteCode,
+  switchBackToPersonalWarehouse,
+  subscribeWarehouseParcels,
+  createCloudParcel,
+  updateCloudParcel,
+  deleteCloudParcel,
+  uploadLocalItemsBatchToCloud,
+  loadCloudTariffSettings,
+  saveCloudTariffSettings,
+} from './services/cloudSyncService';
 import {
   QrCode,
   Package,
   History,
   Sparkles,
-  FileSpreadsheet,
   Globe2,
   Download,
   WifiOff,
   CheckCircle2,
-  X
+  X,
+  Users,
+  UserCheck,
+  MoreHorizontal,
+  Calculator,
+  Cloud,
+  FileSpreadsheet
 } from 'lucide-react';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useAppUpdate } from './hooks/useAppUpdate';
@@ -36,39 +64,201 @@ import { AppUpdateModal } from './components/AppUpdateModal';
 import { formatDateTimeRu } from './utils/appUpdateService';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'scanner' | 'inventory' | 'generator' | 'logs'>('scanner');
+  const [activeTab, setActiveTab] = useState<AppTab>('scanner');
   const [items, setItems] = useState<InventoryItem[]>(() => loadInventory());
+  const [tariffSettings, setTariffSettings] = useState<WarehouseTariffSettings>(() =>
+    loadTariffSettings()
+  );
 
   // Modals
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [isMovementModalOpen, setIsMovementModalOpen] = useState(false);
   const [isAddNewModalOpen, setIsAddNewModalOpen] = useState(false);
+  const [isTariffModalOpen, setIsTariffModalOpen] = useState(false);
+  const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
+  const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
 
   // Excel & WhatsApp Modal
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportSubset, setExportSubset] = useState<InventoryItem[] | null>(null);
 
-  // Sync to localStorage
+  // Cloud Sync (Firebase Auth + Firestore)
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [warehouseInfo, setWarehouseInfo] = useState<WarehouseInfo | null>(null);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudCount, setCloudCount] = useState(0);
+  const hasLoadedNonEmptyCloudRef = useRef(false);
+
+  // Persist locally on every change
   useEffect(() => {
     saveInventory(items);
   }, [items]);
+
+  useEffect(() => {
+    saveTariffSettings(tariffSettings);
+  }, [tariffSettings]);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setCloudError(null);
+      if (!user) {
+        setWarehouseInfo(null);
+        setCloudCount(0);
+        hasLoadedNonEmptyCloudRef.current = false;
+        return;
+      }
+      setIsCloudSyncing(true);
+      try {
+        const info = await ensureUserWarehouse(user);
+        setWarehouseInfo(info);
+      } catch (err: any) {
+        setCloudError(err?.message || 'Ошибка подключения к облачному складу.');
+      } finally {
+        setIsCloudSyncing(false);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Subscribe to warehouse parcels & tariff when authenticated
+  useEffect(() => {
+    if (!warehouseInfo?.id) return;
+    hasLoadedNonEmptyCloudRef.current = false;
+
+    const unsub = subscribeWarehouseParcels(warehouseInfo.id, (cloudItems) => {
+      setCloudCount(cloudItems.length);
+      if (cloudItems.length > 0) {
+        hasLoadedNonEmptyCloudRef.current = true;
+        setItems(cloudItems);
+      } else if (hasLoadedNonEmptyCloudRef.current) {
+        setItems([]);
+      }
+    });
+
+    void loadCloudTariffSettings(warehouseInfo.id)
+      .then((cloudTariff) => {
+        if (cloudTariff) {
+          setTariffSettings(cloudTariff);
+        }
+      })
+      .catch(() => {
+        // fallback to local tariff settings
+      });
+
+    return () => unsub();
+  }, [warehouseInfo?.id]);
 
   const stats = calculateInventoryStats(items);
 
   const handleItemRegistered = (newItem: InventoryItem) => {
     setItems((prev) => [newItem, ...prev]);
+    if (firebaseUser && warehouseInfo) {
+      void createCloudParcel(warehouseInfo.id, firebaseUser.uid, newItem).catch((err) => {
+        setCloudError(err?.message || 'Не удалось сохранить посылку в облако.');
+      });
+    }
   };
 
   const handleUpdateItem = (updated: InventoryItem) => {
     setItems((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    if (firebaseUser && warehouseInfo) {
+      void updateCloudParcel(warehouseInfo.id, firebaseUser.uid, updated).catch((err) => {
+        setCloudError(err?.message || 'Не удалось обновить посылку в облаке.');
+      });
+    }
   };
 
   const handleDeleteItem = (id: string) => {
     setItems((prev) => prev.filter((item) => item.id !== id));
+    if (firebaseUser && warehouseInfo) {
+      void deleteCloudParcel(warehouseInfo.id, id).catch((err) => {
+        setCloudError(err?.message || 'Не удалось удалить посылку из облака.');
+      });
+    }
   };
 
   const handleImportItems = (imported: InventoryItem[]) => {
     setItems((prev) => [...imported, ...prev]);
+    if (firebaseUser && warehouseInfo) {
+      void uploadLocalItemsBatchToCloud(warehouseInfo.id, firebaseUser.uid, imported).catch((err) => {
+        setCloudError(err?.message || 'Не удалось выгрузить импорт в облако.');
+      });
+    }
+  };
+
+  const handleSaveTariffSettings = (next: WarehouseTariffSettings) => {
+    setTariffSettings(next);
+    if (firebaseUser && warehouseInfo) {
+      void saveCloudTariffSettings(warehouseInfo.id, firebaseUser.uid, next).catch((err) => {
+        setCloudError(err?.message || 'Не удалось сохранить тариф в облаке.');
+      });
+    }
+  };
+
+  const handleCloudSignIn = async () => {
+    setIsCloudSyncing(true);
+    setCloudError(null);
+    try {
+      await signInWithGoogleWarehouse();
+    } catch (err: any) {
+      setCloudError(err?.message || 'Вход через Google отменён или недоступен.');
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const handleCloudSignOut = async () => {
+    setIsCloudSyncing(true);
+    setCloudError(null);
+    try {
+      await signOutWarehouse();
+      setWarehouseInfo(null);
+    } catch (err: any) {
+      setCloudError(err?.message || 'Ошибка выхода из аккаунта.');
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const handleJoinByInviteCode = async (code: string) => {
+    if (!firebaseUser) return;
+    setIsCloudSyncing(true);
+    setCloudError(null);
+    try {
+      const info = await joinWarehouseByInviteCode(firebaseUser, code);
+      hasLoadedNonEmptyCloudRef.current = false;
+      setWarehouseInfo(info);
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const handleSwitchToPersonal = async () => {
+    if (!firebaseUser) return;
+    setIsCloudSyncing(true);
+    setCloudError(null);
+    try {
+      const info = await switchBackToPersonalWarehouse(firebaseUser);
+      hasLoadedNonEmptyCloudRef.current = false;
+      setWarehouseInfo(info);
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const handleUploadLocalToCloud = async (): Promise<number> => {
+    if (!firebaseUser || !warehouseInfo) return 0;
+    setIsCloudSyncing(true);
+    try {
+      const count = await uploadLocalItemsBatchToCloud(warehouseInfo.id, firebaseUser.uid, items);
+      hasLoadedNonEmptyCloudRef.current = true;
+      return count;
+    } finally {
+      setIsCloudSyncing(false);
+    }
   };
 
   const handleOpenMovement = (item: InventoryItem) => {
@@ -117,6 +307,10 @@ export default function App() {
         isCheckingUpdate={isChecking}
         isDownloadingUpdate={isDownloading}
         onOpenUpdateModal={handleOpenUpdateModal}
+        isCloudConnected={Boolean(firebaseUser && warehouseInfo)}
+        onOpenCloudModal={() => setIsCloudModalOpen(true)}
+        onOpenTariffModal={() => setIsTariffModalOpen(true)}
+        tariffLabel={`$${tariffSettings.ratePerKgUsd}/кг`}
       />
 
       {!isOnline && (
@@ -197,8 +391,11 @@ export default function App() {
         {activeTab === 'scanner' && (
           <div className="space-y-5">
             <CargoScanner
+              items={items}
+              tariffSettings={tariffSettings}
               onItemRegistered={handleItemRegistered}
               onOpenExcelExport={() => handleOpenExportModal()}
+              onOpenTariffModal={() => setIsTariffModalOpen(true)}
             />
           </div>
         )}
@@ -209,6 +406,7 @@ export default function App() {
             <InventoryTable
               items={items}
               stats={stats}
+              defaultCurrency={tariffSettings.defaultCurrency}
               onUpdateItem={handleUpdateItem}
               onDeleteItem={handleDeleteItem}
               onOpenMovementModal={handleOpenMovement}
@@ -219,7 +417,33 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 3: BARCODE / QR GENERATOR */}
+        {/* TAB 3: CLIENTS & CONSOLIDATED WHATSAPP */}
+        {activeTab === 'clients' && (
+          <div className="space-y-5">
+            <ClientsView
+              items={items}
+              defaultCurrency={tariffSettings.defaultCurrency}
+              onUpdateItem={handleUpdateItem}
+              onOpenMovementModal={handleOpenMovement}
+              onOpenExportModal={handleOpenExportModal}
+            />
+          </div>
+        )}
+
+        {/* TAB 4: QUICK ISSUE MODE */}
+        {activeTab === 'issue' && (
+          <div className="space-y-5">
+            <QuickIssueView
+              items={items}
+              defaultCurrency={tariffSettings.defaultCurrency}
+              onUpdateItem={handleUpdateItem}
+              onOpenScanner={() => setActiveTab('scanner')}
+              onOpenMovementModal={handleOpenMovement}
+            />
+          </div>
+        )}
+
+        {/* TAB 5: BARCODE / QR GENERATOR */}
         {activeTab === 'generator' && (
           <div className="space-y-5">
             <div className="border-b border-slate-800 pb-3">
@@ -239,7 +463,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 4: OPERATION LOGS */}
+        {/* TAB 6: OPERATION LOGS */}
         {activeTab === 'logs' && (
           <div className="space-y-5">
             <MovementHistoryView items={items} />
@@ -247,11 +471,14 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Mobile Navigation (compact <=15% aggregate sticky cap, safe-area aware for iPhone 16/17/18 & Android) */}
+      {/* Bottom Mobile Navigation (5 compact items, safe-area aware) */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-950/95 border-t border-slate-800 backdrop-blur-md px-1.5 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-around">
         <button
-          onClick={() => setActiveTab('scanner')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[56px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+          onClick={() => {
+            setIsMobileMoreOpen(false);
+            setActiveTab('scanner');
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[54px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
             activeTab === 'scanner' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
           }`}
         >
@@ -260,8 +487,11 @@ export default function App() {
         </button>
 
         <button
-          onClick={() => setActiveTab('inventory')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[56px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+          onClick={() => {
+            setIsMobileMoreOpen(false);
+            setActiveTab('inventory');
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[54px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
             activeTab === 'inventory' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
           }`}
         >
@@ -270,38 +500,120 @@ export default function App() {
         </button>
 
         <button
-          onClick={() => handleOpenExportModal()}
-          className="flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[64px] px-2.5 rounded-xl text-[10px] font-bold text-slate-950 bg-emerald-400 active:scale-[0.97]"
+          onClick={() => {
+            setIsMobileMoreOpen(false);
+            setActiveTab('clients');
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[54px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+            activeTab === 'clients' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
+          }`}
         >
-          <FileSpreadsheet className="w-4 h-4" />
-          <span>WhatsApp</span>
+          <Users className="w-4 h-4" />
+          <span>Клиенты</span>
         </button>
 
         <button
-          onClick={() => setActiveTab('logs')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[56px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
-            activeTab === 'logs' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
+          onClick={() => {
+            setIsMobileMoreOpen(false);
+            setActiveTab('issue');
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[54px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+            activeTab === 'issue' ? 'text-purple-400 font-bold bg-purple-500/10' : 'text-slate-400'
           }`}
         >
-          <History className="w-4 h-4" />
-          <span>Движение</span>
+          <UserCheck className="w-4 h-4" />
+          <span>Выдача</span>
         </button>
 
         <button
-          onClick={() => setActiveTab('generator')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[52px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
-            activeTab === 'generator' ? 'text-emerald-400 font-bold bg-emerald-500/10' : 'text-slate-400'
+          onClick={() => setIsMobileMoreOpen((prev) => !prev)}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[46px] min-w-[54px] px-2 rounded-xl text-[10px] font-medium transition-colors ${
+            isMobileMoreOpen || activeTab === 'logs' || activeTab === 'generator'
+              ? 'text-emerald-400 font-bold bg-emerald-500/10'
+              : 'text-slate-400'
           }`}
         >
-          <Sparkles className="w-4 h-4" />
-          <span>Код</span>
+          <MoreHorizontal className="w-4 h-4" />
+          <span>Ещё</span>
         </button>
       </nav>
+
+      {/* Mobile "Ещё" Sheet */}
+      {isMobileMoreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end"
+          onClick={() => setIsMobileMoreOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full bg-slate-900 border-t border-slate-800 rounded-t-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3"
+          >
+            <div className="w-10 h-1 bg-slate-700 rounded-full mx-auto -mt-1" />
+            <div className="grid grid-cols-2 gap-2.5 text-xs font-semibold">
+              <button
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  handleOpenExportModal();
+                }}
+                className="min-h-[48px] px-3 rounded-xl bg-emerald-400 text-slate-950 font-bold flex items-center justify-center gap-2"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Excel / WhatsApp</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  setIsCloudModalOpen(true);
+                }}
+                className="min-h-[48px] px-3 rounded-xl bg-slate-800 text-sky-300 border border-sky-500/30 flex items-center justify-center gap-2"
+              >
+                <Cloud className="w-4 h-4" />
+                <span>{warehouseInfo ? 'Облако (Вкл)' : 'Облако склада'}</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  setIsTariffModalOpen(true);
+                }}
+                className="min-h-[48px] px-3 rounded-xl bg-slate-800 text-slate-200 flex items-center justify-center gap-2"
+              >
+                <Calculator className="w-4 h-4 text-emerald-400" />
+                <span>Тариф (${tariffSettings.ratePerKgUsd}/кг)</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  setActiveTab('logs');
+                }}
+                className="min-h-[48px] px-3 rounded-xl bg-slate-800 text-slate-200 flex items-center justify-center gap-2"
+              >
+                <History className="w-4 h-4 text-emerald-400" />
+                <span>История операций</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  setActiveTab('generator');
+                }}
+                className="col-span-2 min-h-[46px] px-3 rounded-xl bg-slate-800 text-slate-200 flex items-center justify-center gap-2"
+              >
+                <Sparkles className="w-4 h-4 text-emerald-400" />
+                <span>Печать штрих-кодов и QR-этикеток</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals */}
       <MovementModal
         item={editingItem}
         isOpen={isMovementModalOpen}
+        tariffSettings={tariffSettings}
         onClose={() => {
           setIsMovementModalOpen(false);
           setEditingItem(null);
@@ -311,8 +623,32 @@ export default function App() {
 
       <AddNewItemModal
         isOpen={isAddNewModalOpen}
+        tariffSettings={tariffSettings}
         onClose={() => setIsAddNewModalOpen(false)}
         onAdd={handleItemRegistered}
+      />
+
+      <TariffSettingsModal
+        isOpen={isTariffModalOpen}
+        onClose={() => setIsTariffModalOpen(false)}
+        settings={tariffSettings}
+        onSave={handleSaveTariffSettings}
+      />
+
+      <CloudSyncModal
+        isOpen={isCloudModalOpen}
+        onClose={() => setIsCloudModalOpen(false)}
+        user={firebaseUser}
+        warehouse={warehouseInfo}
+        isSyncing={isCloudSyncing}
+        syncError={cloudError}
+        localCount={items.length}
+        cloudCount={cloudCount}
+        onSignIn={handleCloudSignIn}
+        onSignOut={handleCloudSignOut}
+        onJoinByCode={handleJoinByInviteCode}
+        onSwitchToPersonal={handleSwitchToPersonal}
+        onUploadLocalToCloud={handleUploadLocalToCloud}
       />
 
       <ExcelExportModal
@@ -351,7 +687,7 @@ export default function App() {
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Globe2 className="w-3.5 h-3.5 text-emerald-400" />
-            <span>КаргоСклад · Сканирование и учет товаров из Китая, США, РФ и других стран</span>
+            <span>КаргоСклад · Сканирование, тарифы, клиенты и облачная синхронизация</span>
           </div>
           <div className="flex items-center gap-3">
             <button
@@ -359,7 +695,7 @@ export default function App() {
               className="text-emerald-400 hover:underline font-semibold flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Сохранить в Excel (.xlsx) / Отправить в WhatsApp</span>
+              <span>Сохранить в Excel (.xlsx / CSV) / Отправить в WhatsApp</span>
             </button>
           </div>
         </div>

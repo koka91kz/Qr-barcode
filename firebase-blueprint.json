@@ -1,0 +1,315 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Warehouse operator profile and active workspace selection",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "activeWarehouseId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "activeWarehouseId", "createdAt", "updatedAt"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Shared cargo warehouse workspace across phones and PC",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inviteCode": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]{6,12}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "ownerId", "inviteCode", "createdAt", "updatedAt"]
+    },
+    "WarehouseMember": {
+      "title": "WarehouseMember",
+      "description": "Authorized operator belonging to a warehouse",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "staff"]
+        },
+        "inviteCodeUsed": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt"]
+    },
+    "WarehouseInvite": {
+      "title": "WarehouseInvite",
+      "description": "Invite lookup document allowing staff to join a shared warehouse by code",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]{6,12}$"
+        },
+        "warehouseId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "warehouseId", "ownerId", "active", "createdAt", "updatedAt"]
+    },
+    "TariffSettings": {
+      "title": "TariffSettings",
+      "description": "Shared warehouse tariff rates and currency conversion",
+      "type": "object",
+      "properties": {
+        "ratePerKgUsd": {
+          "type": "number"
+        },
+        "usdToKzt": {
+          "type": "number"
+        },
+        "usdToRub": {
+          "type": "number"
+        },
+        "defaultCurrency": {
+          "type": "string",
+          "enum": ["KZT", "RUB", "USD"]
+        },
+        "autoCalculateCost": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ratePerKgUsd", "usdToKzt", "usdToRub", "defaultCurrency", "autoCalculateCost", "updatedBy", "updatedAt"]
+    },
+    "Parcel": {
+      "title": "Parcel",
+      "description": "Tracked cargo parcel in warehouse inventory",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "countryCode": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "flag": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "status": {
+          "type": "string",
+          "enum": ["inbound", "in_stock", "dispatched", "delivered"]
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "weightKg": {
+          "type": "number"
+        },
+        "price": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["RUB", "KZT", "USD", "CNY", "EUR"]
+        },
+        "inboundDate": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "outboundDate": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "recipient": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "clientCode": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["unpaid", "partial", "paid"]
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "warehouseLocation": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "history": {
+          "type": "array"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "barcode",
+        "name",
+        "country",
+        "countryCode",
+        "flag",
+        "status",
+        "quantity",
+        "currency",
+        "inboundDate",
+        "history",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user workspace preferences and email"
+    },
+    "/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Shared warehouse root document"
+    },
+    "/warehouses/{warehouseId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WarehouseMember" },
+      "description": "Authorized warehouse staff and owner memberships"
+    },
+    "/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/WarehouseInvite" },
+      "description": "Invite lookup codes for joining a shared warehouse"
+    },
+    "/warehouses/{warehouseId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/TariffSettings" },
+      "description": "Shared warehouse tariff and currency configuration"
+    },
+    "/warehouses/{warehouseId}/parcels/{parcelId}": {
+      "schema": { "$ref": "#/entities/Parcel" },
+      "description": "Warehouse cargo parcel inventory documents"
+    }
+  }
+}

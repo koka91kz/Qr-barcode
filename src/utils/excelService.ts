@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { InventoryItem, ItemStatus } from '../types/inventory';
+import { CurrencyCode, InventoryItem, ItemStatus, PaymentStatus } from '../types/inventory';
 
 export const STATUS_LABELS: Record<ItemStatus, string> = {
   inbound: 'Приход (Поступил)',
@@ -8,9 +8,15 @@ export const STATUS_LABELS: Record<ItemStatus, string> = {
   delivered: 'Отдал (Вручен клиенту)',
 };
 
+export const PAYMENT_LABELS: Record<PaymentStatus, string> = {
+  unpaid: 'Не оплачено (Долг)',
+  partial: 'Частично оплачено',
+  paid: 'Оплачено',
+};
+
 export interface SaveLocationResult {
   success: boolean;
-  method: 'folder_picker' | 'browser_download';
+  method: 'folder_picker' | 'browser_download' | 'share_sheet';
   fileName: string;
   locationDescription: string;
 }
@@ -35,37 +41,41 @@ export function detectDeviceDownloadFolder(): {
   };
 }
 
-export function buildExcelWorkbook(items: InventoryItem[]): XLSX.WorkBook {
-  const workbook = XLSX.utils.book_new();
-
-  const formatItemForExcel = (item: InventoryItem, index: number) => ({
+function formatItemRows(items: InventoryItem[]) {
+  return items.map((item, index) => ({
     '№': index + 1,
     'Штрих-код / Трек-номер': item.barcode,
+    'Карго-код': item.clientCode || '',
     'Наименование товара': item.name,
     'Страна происхождения': `${item.flag} ${item.country}`,
     'Текущий статус': STATUS_LABELS[item.status] || item.status,
     'Количество (шт)': item.quantity,
     'Вес (кг)': item.weightKg ? Number(item.weightKg) : '',
-    'Цена': item.price ? Number(item.price) : '',
+    'Стоимость': item.price ? Number(item.price) : '',
     'Валюта': item.currency,
+    'Оплата': PAYMENT_LABELS[item.paymentStatus || 'unpaid'],
+    'Оплачено': item.paidAmount ? Number(item.paidAmount) : 0,
     'Дата прихода': item.inboundDate ? new Date(item.inboundDate).toLocaleString('ru-RU') : '',
     'Дата выдачи (отдал)': item.outboundDate ? new Date(item.outboundDate).toLocaleString('ru-RU') : '',
     'Кому отдал (Получатель)': item.recipient || '',
+    'Телефон (WhatsApp)': item.phone || '',
     'Место на складе': item.warehouseLocation || '',
     'Примечание / Заметки': item.notes || '',
-  });
+  }));
+}
+
+export function buildExcelWorkbook(items: InventoryItem[]): XLSX.WorkBook {
+  const workbook = XLSX.utils.book_new();
 
   // 1. Sheet 1: Все товары
-  const allRows = items.map((item, idx) => formatItemForExcel(item, idx));
-  const allSheet = XLSX.utils.json_to_sheet(allRows);
+  const allSheet = XLSX.utils.json_to_sheet(formatItemRows(items));
   setSheetColumnWidths(allSheet);
   XLSX.utils.book_append_sheet(workbook, allSheet, 'Все Товары');
 
   // 2. Sheet 2: Приход
   const inboundItems = items.filter((i) => i.status === 'inbound');
   if (inboundItems.length > 0) {
-    const inboundRows = inboundItems.map((item, idx) => formatItemForExcel(item, idx));
-    const inboundSheet = XLSX.utils.json_to_sheet(inboundRows);
+    const inboundSheet = XLSX.utils.json_to_sheet(formatItemRows(inboundItems));
     setSheetColumnWidths(inboundSheet);
     XLSX.utils.book_append_sheet(workbook, inboundSheet, 'Приход (Новые)');
   }
@@ -73,8 +83,7 @@ export function buildExcelWorkbook(items: InventoryItem[]): XLSX.WorkBook {
   // 3. Sheet 3: На Складе
   const stockItems = items.filter((i) => i.status === 'in_stock');
   if (stockItems.length > 0) {
-    const stockRows = stockItems.map((item, idx) => formatItemForExcel(item, idx));
-    const stockSheet = XLSX.utils.json_to_sheet(stockRows);
+    const stockSheet = XLSX.utils.json_to_sheet(formatItemRows(stockItems));
     setSheetColumnWidths(stockSheet);
     XLSX.utils.book_append_sheet(workbook, stockSheet, 'На Складе (Остатки)');
   }
@@ -82,8 +91,7 @@ export function buildExcelWorkbook(items: InventoryItem[]): XLSX.WorkBook {
   // 4. Sheet 4: Выход и Отдал
   const deliveredItems = items.filter((i) => i.status === 'delivered' || i.status === 'dispatched');
   if (deliveredItems.length > 0) {
-    const deliveredRows = deliveredItems.map((item, idx) => formatItemForExcel(item, idx));
-    const deliveredSheet = XLSX.utils.json_to_sheet(deliveredRows);
+    const deliveredSheet = XLSX.utils.json_to_sheet(formatItemRows(deliveredItems));
     setSheetColumnWidths(deliveredSheet);
     XLSX.utils.book_append_sheet(workbook, deliveredSheet, 'Выход и Отдал');
   }
@@ -93,11 +101,138 @@ export function buildExcelWorkbook(items: InventoryItem[]): XLSX.WorkBook {
 
 export function createExcelBlob(items: InventoryItem[]): Blob {
   const workbook = buildExcelWorkbook(items);
-  // Write with bookType: 'xlsx' (binary buffer)
   const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array', cellStyles: true });
   return new Blob([wbout], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=utf-8',
   });
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? '').replace(/\r?\n/g, ' ');
+  if (str.includes(';') || str.includes('"') || str.includes(',')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Creates a CSV Blob with UTF-8 BOM (\uFEFF) so Excel on iPhone, Android, Windows & Mac
+ * renders Russian Cyrillic and Chinese characters cleanly without encoding garbling.
+ */
+export function createCsvBomBlob(items: InventoryItem[]): Blob {
+  const rows = formatItemRows(items);
+  const headers =
+    rows.length > 0
+      ? Object.keys(rows[0])
+      : [
+          '№',
+          'Штрих-код / Трек-номер',
+          'Карго-код',
+          'Наименование товара',
+          'Страна происхождения',
+          'Текущий статус',
+          'Количество (шт)',
+          'Вес (кг)',
+          'Стоимость',
+          'Валюта',
+          'Оплата',
+          'Кому отдал (Получатель)',
+          'Телефон (WhatsApp)',
+        ];
+
+  const lines: string[] = [headers.map(escapeCsvCell).join(';')];
+  for (const row of rows) {
+    lines.push(
+      headers.map((key) => escapeCsvCell((row as Record<string, unknown>)[key])).join(';')
+    );
+  }
+
+  const csvContent = '\uFEFF' + lines.join('\r\n');
+  return new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+}
+
+export async function exportInventoryToCsvBom(
+  items: InventoryItem[],
+  customFileName?: string,
+  preferShareSheet: boolean = false
+): Promise<SaveLocationResult> {
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const cleanName = customFileName?.trim()
+    ? customFileName.trim().endsWith('.csv')
+      ? customFileName.trim()
+      : `${customFileName.trim().replace(/\.xlsx$/i, '')}.csv`
+    : `Sklad_Kody_${dateStr}.csv`;
+
+  const blob = createCsvBomBlob(items);
+  const deviceInfo = detectDeviceDownloadFolder();
+
+  if (preferShareSheet && canShareFilesInBrowser()) {
+    try {
+      const file = new File([blob], cleanName, { type: 'text/csv;charset=utf-8' });
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: 'Реестр кодов КаргоСклад (CSV UTF-8)',
+          text: `Список отсканированных кодов (${items.length} поз.)`,
+          files: [file],
+        });
+        return {
+          success: true,
+          method: 'share_sheet',
+          fileName: cleanName,
+          locationDescription: `Файл "${cleanName}" передан через системное меню «Поделиться».`,
+        };
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return {
+          success: false,
+          method: 'share_sheet',
+          fileName: cleanName,
+          locationDescription: 'Отправка отменена.',
+        };
+      }
+    }
+  }
+
+  if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+    try {
+      const handle = await (window as any).showSaveFilePicker({
+        suggestedName: cleanName,
+        types: [
+          {
+            description: 'CSV файл (UTF-8 BOM для Excel)',
+            accept: { 'text/csv': ['.csv'] },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return {
+        success: true,
+        method: 'folder_picker',
+        fileName: handle.name || cleanName,
+        locationDescription: `Сохранено в выбранную папку: "${handle.name || cleanName}"`,
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return {
+          success: false,
+          method: 'folder_picker',
+          fileName: cleanName,
+          locationDescription: 'Выбор папки отменён.',
+        };
+      }
+    }
+  }
+
+  triggerBlobDownload(blob, cleanName);
+  return {
+    success: true,
+    method: 'browser_download',
+    fileName: cleanName,
+    locationDescription: `${deviceInfo.folderPath} (${cleanName})`,
+  };
 }
 
 export async function exportInventoryToExcel(
@@ -115,7 +250,6 @@ export async function exportInventoryToExcel(
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
 
-  // Try native Share Sheet first on mobile/supported browsers
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {
       if (!navigator.canShare || navigator.canShare({ files: [file] })) {
@@ -153,10 +287,6 @@ function triggerBlobDownload(blob: Blob, fileName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-/**
- * Lets user pick exact folder/location via File System Access API (when supported),
- * or falls back cleanly to browser's Downloads folder.
- */
 export async function saveExcelChoosingLocation(
   items: InventoryItem[],
   customFileName: string
@@ -168,7 +298,6 @@ export async function saveExcelChoosingLocation(
   const blob = createExcelBlob(items);
   const deviceInfo = detectDeviceDownloadFolder();
 
-  // Try native Save File Picker (Desktop Chrome / Edge / Opera outside restricted frames)
   if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
     try {
       const handle = await (window as any).showSaveFilePicker({
@@ -193,7 +322,6 @@ export async function saveExcelChoosingLocation(
         locationDescription: `Сохранено в выбранную вами папку под именем "${handle.name || cleanName}"`,
       };
     } catch (err: any) {
-      // If user explicitly cancelled the Save As dialog
       if (err?.name === 'AbortError') {
         return {
           success: false,
@@ -202,11 +330,9 @@ export async function saveExcelChoosingLocation(
           locationDescription: 'Выбор папки отменён пользователем.',
         };
       }
-      // SecurityError inside iframe -> fall back to browser download
     }
   }
 
-  // Standard download into Downloads folder
   triggerBlobDownload(blob, cleanName);
   return {
     success: true,
@@ -216,14 +342,12 @@ export async function saveExcelChoosingLocation(
   };
 }
 
-// Mobile Web Share API helper (attaches actual .xlsx file directly to WhatsApp / Telegram)
 export function canShareFilesInBrowser(): boolean {
   try {
     if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
       return false;
     }
     if (typeof window !== 'undefined' && window.self !== window.top) {
-      // Browsers often block Web Share API inside cross-origin iframes
       return false;
     }
     if (typeof navigator.canShare === 'function') {
@@ -304,11 +428,42 @@ export function buildWhatsAppReportText(items: InventoryItem[]): string {
 
 export function normalizeWhatsAppPhone(phoneNumber?: string): string {
   let digits = (phoneNumber || '').replace(/[^\d]/g, '');
-  // Convert CIS/KZ/RU 11-digit numbers starting with 8 (e.g. 8707...) to 7707...
   if (digits.length === 11 && digits.startsWith('8')) {
     digits = `7${digits.slice(1)}`;
   }
   return digits;
+}
+
+export function buildParcelWhatsAppLink(item: InventoryItem): string {
+  const rawPhone =
+    item.phone ||
+    (item.recipient || '').match(
+      /(\+?7|8)?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/
+    )?.[0] ||
+    '';
+  const cleanPhone = normalizeWhatsAppPhone(rawPhone);
+
+  const statusText =
+    item.status === 'inbound'
+      ? 'Приход (поступила на склад)'
+      : item.status === 'in_stock'
+      ? 'На складе (готова к выдаче)'
+      : item.status === 'dispatched'
+      ? 'Выход (в пути)'
+      : 'Отдал клиенту (выдано)';
+
+  const cleanName = (item.recipient || 'Клиент').replace(/\s*\(.*?\)\s*/g, '').trim();
+  const debtPart =
+    item.price && item.paymentStatus !== 'paid'
+      ? ` К оплате: ${Math.max(0, item.price - (item.paidAmount || 0)).toLocaleString('ru-RU')} ${item.currency}.`
+      : item.paymentStatus === 'paid'
+      ? ' Оплачено.'
+      : '';
+
+  const text = `Здравствуйте, ${cleanName || 'Клиент'}! Ваша посылка (трек: ${item.barcode}, кол-во: ${item.quantity} шт.) поступила на склад. Статус: ${statusText}.${debtPart}`;
+  return cleanPhone
+    ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
 
 export function buildWhatsAppUrls(
@@ -334,24 +489,27 @@ export function buildWhatsAppUrl(items: InventoryItem[], phoneNumber?: string): 
 
 function setSheetColumnWidths(sheet: XLSX.WorkSheet) {
   sheet['!cols'] = [
-    { wch: 5 },  // №
-    { wch: 24 }, // Штрих-код
-    { wch: 30 }, // Наименование
-    { wch: 22 }, // Страна
-    { wch: 24 }, // Статус
-    { wch: 14 }, // Количество
-    { wch: 12 }, // Вес
-    { wch: 12 }, // Цена
-    { wch: 10 }, // Валюта
-    { wch: 20 }, // Дата прихода
-    { wch: 20 }, // Дата выдачи
-    { wch: 22 }, // Кому отдал
-    { wch: 16 }, // Место
-    { wch: 30 }, // Примечание
+    { wch: 5 },
+    { wch: 24 },
+    { wch: 14 },
+    { wch: 30 },
+    { wch: 20 },
+    { wch: 24 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 18 },
+    { wch: 12 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 30 },
   ];
 }
 
-// Function to import and parse Excel file
 export function parseExcelFile(file: File): Promise<InventoryItem[]> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -364,33 +522,54 @@ export function parseExcelFile(file: File): Promise<InventoryItem[]> {
         const json: any[] = XLSX.utils.sheet_to_json(worksheet);
 
         const importedItems: InventoryItem[] = json.map((row, idx) => {
-          const barcode = String(row['Штрих-код / Трек-номер'] || row['Штрих-код'] || row['Barcode'] || `IMP-${Date.now()}-${idx}`);
-          const name = String(row['Наименование товара'] || row['Наименование'] || row['Товар'] || 'Импортированный товар');
-          const countryStr = String(row['Страна происхождения'] || row['Страна'] || 'Импорт');
+          const barcode = String(
+            row['Штрих-код / Трек-номер'] || row['Штрих-код'] || row['Barcode'] || `IMP-${Date.now()}-${idx}`
+          );
+          const name = String(
+            row['Наименование товара'] || row['Наименование'] || row['Товар'] || 'Импортированный товар'
+          );
+          const countryStr = String(row['Страна происхождения'] || row['Страна'] || 'Китай');
           const qty = Number(row['Количество (шт)'] || row['Количество'] || 1);
-          const recipient = row['Кому отдал (Получатель)'] || row['Получатель'] || '';
+          const recipient = String(row['Кому отдал (Получатель)'] || row['Получатель'] || '');
+          const phone = String(row['Телефон (WhatsApp)'] || row['Телефон'] || '');
+          const clientCode = String(row['Карго-код'] || '');
           const statusText = String(row['Текущий статус'] || row['Статус'] || '').toLowerCase();
+          const paymentText = String(row['Оплата'] || '').toLowerCase();
 
           let status: ItemStatus = 'in_stock';
           if (statusText.includes('приход') || statusText.includes('поступил')) status = 'inbound';
           if (statusText.includes('отдал') || statusText.includes('вручен')) status = 'delivered';
           if (statusText.includes('выход') || statusText.includes('отгруж')) status = 'dispatched';
 
+          let paymentStatus: PaymentStatus = 'unpaid';
+          if (paymentText.includes('оплачено') && !paymentText.includes('не')) paymentStatus = 'paid';
+          else if (paymentText.includes('частич')) paymentStatus = 'partial';
+
+          const rawCur = String(row['Валюта'] || 'KZT').toUpperCase();
+          const currency: CurrencyCode =
+            rawCur === 'RUB' || rawCur === 'USD' || rawCur === 'CNY' || rawCur === 'EUR'
+              ? rawCur
+              : 'KZT';
+
           return {
             id: `item_imp_${Date.now()}_${idx}`,
             barcode,
             name,
             country: countryStr.replace(/[\uD83C-\uDBFF\uDC00-\uDFFF]/g, '').trim(),
-            countryCode: 'UNKNOWN',
-            flag: '📦',
+            countryCode: 'CN',
+            flag: '🇨🇳',
             status,
             quantity: isNaN(qty) ? 1 : qty,
             weightKg: row['Вес (кг)'] ? Number(row['Вес (кг)']) : undefined,
-            price: row['Цена'] ? Number(row['Цена']) : undefined,
-            currency: 'RUB',
+            price: row['Стоимость'] || row['Цена'] ? Number(row['Стоимость'] || row['Цена']) : undefined,
+            currency,
             inboundDate: row['Дата прихода'] ? new Date(row['Дата прихода']).toISOString() : new Date().toISOString(),
             outboundDate: row['Дата выдачи (отдал)'] ? new Date(row['Дата выдачи (отдал)']).toISOString() : undefined,
             recipient,
+            phone: normalizeWhatsAppPhone(phone),
+            clientCode,
+            paymentStatus,
+            paidAmount: row['Оплачено'] ? Number(row['Оплачено']) : 0,
             warehouseLocation: row['Место на складе'] || '',
             notes: row['Примечание / Заметки'] || '',
             history: [
@@ -398,7 +577,7 @@ export function parseExcelFile(file: File): Promise<InventoryItem[]> {
                 id: `log_imp_${idx}`,
                 timestamp: new Date().toISOString(),
                 action: 'arrival',
-                statusLabel: 'Импортировано из Excel файла',
+                statusLabel: 'Импортировано из Excel / CSV',
                 quantity: qty,
               },
             ],

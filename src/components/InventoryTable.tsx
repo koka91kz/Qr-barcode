@@ -18,14 +18,23 @@ import {
   Square,
   DollarSign,
   Scale,
-  MessageCircle
+  MessageCircle,
+  FileText,
+  Phone
 } from 'lucide-react';
-import { InventoryItem, ItemStatus, InventoryStats } from '../types/inventory';
-import { STATUS_LABELS, exportInventoryToExcel, parseExcelFile } from '../utils/excelService';
+import { CurrencyCode, InventoryItem, ItemStatus, InventoryStats } from '../types/inventory';
+import {
+  STATUS_LABELS,
+  buildParcelWhatsAppLink,
+  exportInventoryToCsvBom,
+  parseExcelFile,
+} from '../utils/excelService';
+import { formatMoney } from '../utils/inventoryStorage';
 
 interface InventoryTableProps {
   items: InventoryItem[];
   stats: InventoryStats;
+  defaultCurrency?: CurrencyCode;
   onUpdateItem: (item: InventoryItem) => void;
   onDeleteItem: (id: string) => void;
   onOpenMovementModal: (item: InventoryItem) => void;
@@ -40,6 +49,7 @@ type SortOrder = 'asc' | 'desc';
 export const InventoryTable: React.FC<InventoryTableProps> = ({
   items,
   stats,
+  defaultCurrency = 'KZT',
   onUpdateItem,
   onDeleteItem,
   onOpenMovementModal,
@@ -52,6 +62,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [csvNotice, setCsvNotice] = useState<string | null>(null);
 
   // Mobile-friendly handover bottom sheet (replaces browser prompt)
   const [handoverMode, setHandoverMode] = useState<'single' | 'bulk' | null>(null);
@@ -78,8 +89,18 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
       const matchBarcode = item.barcode.toLowerCase().includes(q);
       const matchCountry = item.country.toLowerCase().includes(q);
       const matchRecipient = (item.recipient || '').toLowerCase().includes(q);
+      const matchPhone = (item.phone || '').toLowerCase().includes(q);
+      const matchCode = (item.clientCode || '').toLowerCase().includes(q);
       const matchNotes = (item.notes || '').toLowerCase().includes(q);
-      return matchName || matchBarcode || matchCountry || matchRecipient || matchNotes;
+      return (
+        matchName ||
+        matchBarcode ||
+        matchCountry ||
+        matchRecipient ||
+        matchPhone ||
+        matchCode ||
+        matchNotes
+      );
     }
     return true;
   });
@@ -235,12 +256,43 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
     setHandoverTarget(null);
   };
 
+  const handleTogglePayment = (item: InventoryItem) => {
+    const isPaid = item.paymentStatus === 'paid';
+    const nextStatus = isPaid ? 'unpaid' : 'paid';
+    const nextPaid = isPaid ? 0 : item.price || 0;
+    onUpdateItem({
+      ...item,
+      paymentStatus: nextStatus,
+      paidAmount: nextPaid,
+      history: [
+        ...item.history,
+        {
+          id: `h_pay_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          action: item.status === 'delivered' ? 'handed_over' : 'to_stock',
+          statusLabel: nextStatus === 'paid' ? 'Оплата подтверждена' : 'Возвращено в долг',
+          quantity: item.quantity,
+          recipient: item.recipient,
+        },
+      ],
+    });
+  };
+
+  const handleQuickCsvExport = async (preferShare: boolean = false) => {
+    const target = selectedIds.size > 0 ? items.filter((i) => selectedIds.has(i.id)) : items;
+    const res = await exportInventoryToCsvBom(target, undefined, preferShare);
+    if (res.success) {
+      setCsvNotice(`CSV (UTF-8 BOM): ${res.locationDescription}`);
+      setTimeout(() => setCsvNotice(null), 5000);
+    }
+  };
+
   const uniqueCountries = Array.from(new Set(items.map((i) => i.country))).filter(Boolean);
 
   // Compute table totals
   const totalShownQty = sortedItems.reduce((acc, i) => acc + (i.quantity || 1), 0);
   const totalShownWeight = sortedItems.reduce((acc, i) => acc + (i.weightKg || 0), 0);
-  const totalShownPrice = sortedItems.reduce((acc, i) => acc + (i.price ? i.price * (i.quantity || 1) : 0), 0);
+  const totalShownPrice = sortedItems.reduce((acc, i) => acc + (i.price || 0), 0);
 
   const getStatusBadge = (status: ItemStatus) => {
     switch (status) {
@@ -306,16 +358,12 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
         </div>
 
         <div className="p-4 bg-slate-900/60 rounded-xl border border-slate-800 col-span-2 sm:col-span-1">
-          <div className="text-xs text-slate-400">География грузов</div>
-          <div className="text-base font-bold text-white mt-1 flex items-center gap-1.5 flex-wrap">
-            {stats.topCountries.slice(0, 4).map((c, i) => (
-              <span key={i} title={`${c.country}: ${c.count} шт.`}>
-                {c.flag}
-              </span>
-            ))}
+          <div className="text-xs text-slate-400">Вес и долги</div>
+          <div className="text-lg font-bold font-mono text-white tabular-nums mt-1">
+            {(stats.totalWeightKg || 0).toFixed(1)} кг
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {stats.countriesCount} стран(ы)
+          <div className="text-[11px] font-mono text-amber-400 tabular-nums mt-0.5">
+            Долг: {formatMoney(stats.unpaidAmount || 0, defaultCurrency)}
           </div>
         </div>
       </div>
@@ -342,6 +390,14 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
             >
               <Download className="w-4 h-4 shrink-0" />
               <span>Сохранить Excel</span>
+            </button>
+
+            <button
+              onClick={() => void handleQuickCsvExport(false)}
+              className="flex items-center justify-center gap-1.5 px-3 min-h-[44px] bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/30 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 shrink-0" />
+              <span>CSV (UTF-8)</span>
             </button>
 
             <button
@@ -372,6 +428,23 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
             </button>
           </div>
         </div>
+
+        {csvNotice && (
+          <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span>{csvNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleQuickCsvExport(true)}
+              className="px-3 min-h-[36px] rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 font-semibold flex items-center justify-center gap-1 cursor-pointer shrink-0"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Поделиться</span>
+            </button>
+          </div>
+        )}
 
         {importNotice && (
           <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
@@ -531,41 +604,44 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                   </div>
 
                   {/* Recipient & Metrics Row */}
-                  <div className="flex items-center justify-between text-xs text-slate-400 bg-slate-900/70 rounded-xl p-2.5">
+                  <div className="flex items-center justify-between text-xs text-slate-400 bg-slate-900/70 rounded-xl p-2.5 gap-2">
                     <div className="min-w-0 pr-2">
-                      <span className="text-[10px] text-slate-500 block">Получатель:</span>
+                      <span className="text-[10px] text-slate-500 block">
+                        Получатель {item.clientCode ? `· Код: ${item.clientCode}` : ''}:
+                      </span>
                       <span className={item.recipient ? 'text-purple-300 font-semibold truncate block' : 'text-slate-600'}>
                         {item.recipient || 'Не указан'}
                       </span>
+                      {item.phone && (
+                        <span className="text-[10px] font-mono text-sky-300 flex items-center gap-1 mt-0.5">
+                          <Phone className="w-2.5 h-2.5" />+{item.phone}
+                        </span>
+                      )}
                     </div>
                     <div className="text-right font-mono shrink-0">
                       <span className="text-white font-bold">{item.quantity} шт.</span>
                       {item.weightKg && (
                         <span className="text-[10px] text-slate-400 block">{item.weightKg} кг</span>
                       )}
+                      {item.price ? (
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePayment(item)}
+                          className={`text-[10px] font-bold block ml-auto mt-0.5 underline cursor-pointer ${
+                            item.paymentStatus === 'paid' ? 'text-emerald-400' : 'text-amber-400'
+                          }`}
+                        >
+                          {formatMoney(item.price, item.currency)} ·{' '}
+                          {item.paymentStatus === 'paid' ? 'Оплачено' : 'Долг'}
+                        </button>
+                      ) : null}
                     </div>
                   </div>
 
                   {/* Touch Action Buttons (>= 44px height) */}
                   <div className="flex items-center gap-2 pt-0.5 flex-wrap">
                     <a
-                      href={(() => {
-                        let ph = '';
-                        const m = (item.recipient || '').match(/(\+?7|8)?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/);
-                        if (m) ph = m[0].replace(/[^\d]/g, '');
-                        if (ph.length === 11 && ph.startsWith('8')) ph = `7${ph.slice(1)}`;
-                        const st =
-                          item.status === 'inbound'
-                            ? 'поступила на склад (Приход)'
-                            : item.status === 'in_stock'
-                            ? 'находится на складе'
-                            : item.status === 'dispatched'
-                            ? 'отгружена в путь'
-                            : 'вручена получателю';
-                        const cleanName = (item.recipient || 'Клиент').replace(/\s*\(.*?\)\s*/g, '').trim();
-                        const txt = `Здравствуйте, ${cleanName}! Ваша посылка (трек: ${item.barcode}, кол-во: ${item.quantity} шт.) ${st}.`;
-                        return ph ? `https://wa.me/${ph}?text=${encodeURIComponent(txt)}` : `https://wa.me/?text=${encodeURIComponent(txt)}`;
-                      })()}
+                      href={buildParcelWhatsAppLink(item)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex-1 min-h-[44px] bg-[#25D366]/20 active:scale-[0.98] hover:bg-[#25D366]/30 text-[#25D366] border border-[#25D366]/40 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -719,8 +795,15 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                       </td>
 
                       <td className="py-3 px-3 font-medium text-white max-w-[240px]">
-                        <div className="font-mono text-emerald-400 text-xs font-semibold select-all">
-                          {item.barcode}
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-emerald-400 text-xs font-semibold select-all">
+                            {item.barcode}
+                          </span>
+                          {item.clientCode && (
+                            <span className="font-mono text-[10px] font-bold text-sky-300 bg-sky-500/10 px-1.5 py-0.5 rounded">
+                              {item.clientCode}
+                            </span>
+                          )}
                         </div>
                         <div className="truncate text-slate-200 mt-0.5" title={item.name}>
                           {item.name}
@@ -752,23 +835,36 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                             {item.weightKg} кг
                           </span>
                         )}
-                        {item.price && (
-                          <span className="text-[10px] text-emerald-400 block">
-                            {item.price.toLocaleString('ru-RU')} ₽
-                          </span>
-                        )}
+                        {item.price ? (
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePayment(item)}
+                            title="Нажмите чтобы переключить статус оплаты"
+                            className={`text-[10px] font-bold block ml-auto cursor-pointer hover:underline ${
+                              item.paymentStatus === 'paid' ? 'text-emerald-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {formatMoney(item.price, item.currency)}{' '}
+                            {item.paymentStatus === 'paid' ? '✓' : '(долг)'}
+                          </button>
+                        ) : null}
                       </td>
 
                       <td className="py-3 px-3 font-mono text-slate-400 whitespace-nowrap tabular-nums text-[11px]">
                         {new Date(item.inboundDate).toLocaleDateString()}
                       </td>
 
-                      <td className="py-3 px-3 text-slate-300 max-w-[160px] truncate">
-                        {item.recipient ? (
+                      <td className="py-3 px-3 text-slate-300 max-w-[175px] truncate">
+                        {item.recipient || item.phone ? (
                           <div>
                             <span className="text-purple-300 font-semibold block truncate">
-                              {item.recipient}
+                              {item.recipient || 'Клиент'}
                             </span>
+                            {item.phone && (
+                              <span className="text-[10px] text-sky-300 font-mono block">
+                                +{item.phone}
+                              </span>
+                            )}
                             {item.outboundDate && (
                               <span className="text-[10px] text-slate-500 font-mono">
                                 {new Date(item.outboundDate).toLocaleDateString()}
@@ -782,6 +878,17 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
 
                       <td className="py-3 px-3 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
+                          <a
+                            href={buildParcelWhatsAppLink(item)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Отправить статус посылки в WhatsApp"
+                            className="px-2 py-1 bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#25D366] border border-[#25D366]/35 text-[11px] font-semibold rounded-lg transition-colors flex items-center gap-1"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span>WA</span>
+                          </a>
+
                           {/* Fast "Отдал" button */}
                           {item.status !== 'delivered' && (
                             <button
@@ -843,7 +950,9 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                       <div className="text-[10px] text-slate-400">{totalShownWeight.toFixed(1)} кг</div>
                     )}
                     {totalShownPrice > 0 && (
-                      <div className="text-[10px] text-amber-400">{totalShownPrice.toLocaleString('ru-RU')} ₽</div>
+                      <div className="text-[10px] text-amber-400">
+                        {formatMoney(totalShownPrice, defaultCurrency)}
+                      </div>
                     )}
                   </td>
                   <td colSpan={3} className="py-3 px-3 text-slate-500 text-[11px]">

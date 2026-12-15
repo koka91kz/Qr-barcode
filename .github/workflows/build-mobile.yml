@@ -33,6 +33,7 @@ jobs:
       - name: Build web bundle for production
         env:
           VITE_API_BASE_URL: https://ais-pre-tkxumpvazexiytkm4l4mhc-961001842968.asia-east1.run.app
+          VITE_BASE_PATH: /${{ github.event.repository.name }}/
         run: npm run build
 
       - name: Setup Pages
@@ -108,8 +109,12 @@ jobs:
               .map(perm => `    <uses-permission android:name="${perm}" />`);
             if (inserts.length) {
               text = text.replace("<application", inserts.join("\n") + "\n    <application");
-              fs.writeFileSync(p, text, "utf8");
             }
+            if (!text.includes("com.whatsapp")) {
+              const queriesBlock = `    <queries>\n        <package android:name="com.whatsapp" />\n        <package android:name="com.whatsapp.w4b" />\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <data android:scheme="https" />\n        </intent>\n    </queries>\n`;
+              text = text.replace("<application", queriesBlock + "    <application");
+            }
+            fs.writeFileSync(p, text, "utf8");
           '
 
       - name: Build Debug APK
@@ -167,6 +172,10 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Доступ к фото нужен для загрузки снимков этикеток посылок'" "$PLIST"
           /usr/libexec/PlistBuddy -c "Delete :NSPhotoLibraryAddUsageDescription" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryAddUsageDescription string 'Доступ нужен для сохранения QR-кодов и отчётов'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :LSApplicationQueriesSchemes" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:0 string 'whatsapp'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:1 string 'whatsapp-smb'" "$PLIST"
 
       - name: Build unsigned iOS app
         run: |

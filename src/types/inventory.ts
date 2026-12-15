@@ -1,5 +1,9 @@
 export type ItemStatus = 'inbound' | 'in_stock' | 'dispatched' | 'delivered';
 
+export type PaymentStatus = 'unpaid' | 'partial' | 'paid';
+
+export type CurrencyCode = 'RUB' | 'KZT' | 'USD' | 'CNY' | 'EUR';
+
 export interface ItemMovementLog {
   id: string;
   timestamp: string;
@@ -21,12 +25,15 @@ export interface InventoryItem {
   quantity: number;
   weightKg?: number;
   price?: number;
-  currency: 'RUB' | 'USD' | 'CNY' | 'EUR';
+  currency: CurrencyCode;
   inboundDate: string;
   outboundDate?: string;
   recipient?: string;
+  phone?: string;
+  clientCode?: string;
+  paymentStatus?: PaymentStatus;
+  paidAmount?: number;
   warehouseLocation?: string;
-  trackingNumber?: string;
   notes?: string;
   history: ItemMovementLog[];
 }
@@ -43,8 +50,19 @@ export interface InventoryStats {
   inboundCount: number;
   inStockCount: number;
   dispatchedCount: number;
-  deliveredCount: number; // Отдал клиенту
+  deliveredCount: number;
   totalQuantity: number;
   countriesCount: number;
   topCountries: Array<{ country: string; flag: string; count: number }>;
+  totalWeightKg: number;
+  unpaidAmount: number;
+  paidAmount: number;
+}
+
+export interface WarehouseTariffSettings {
+  ratePerKgUsd: number;
+  usdToKzt: number;
+  usdToRub: number;
+  defaultCurrency: 'KZT' | 'RUB' | 'USD';
+  autoCalculateCost: boolean;
 }
