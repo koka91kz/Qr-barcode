@@ -213,40 +213,64 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
             {isNative
-              ? 'Вы используете установленный мобильный пакет. При нажатии «Скачать обновление» загружается актуальная веб-версия; сохранённые посылки не удаляются.'
+              ? 'Вы используете установленный APK/IPA пакет: код интерфейса зашит внутрь файла приложения. Чтобы получить новые функции, скачайте свежий APK или используйте PWA-версию в браузере (она обновляется автоматически).'
               : 'Сохранённые штрих-коды, получатели и история посылок на телефоне полностью сохраняются после обновления.'}
           </p>
         </div>
 
         {/* Footer Actions */}
         <div className="p-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-slate-800 bg-slate-900 flex flex-col sm:flex-row gap-2.5 shrink-0">
-          <button
-            onClick={onCheckNow}
-            disabled={isChecking || isDownloading}
-            className="flex items-center justify-center gap-2 min-h-[46px] px-4 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold disabled:opacity-50 cursor-pointer sm:w-auto w-full"
-          >
-            <RefreshCw className={`w-4 h-4 ${isChecking ? 'animate-spin' : ''}`} />
-            <span>{isChecking ? 'Проверка...' : 'Проверить'}</span>
-          </button>
+          {isNative ? (
+            <>
+              <a
+                href="https://koka91kz.github.io/Qr-barcode/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 min-h-[46px] px-4 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold sm:w-auto w-full"
+              >
+                <span>Открыть PWA (автообновл.)</span>
+              </a>
+              <a
+                href="https://github.com/koka91kz/Qr-barcode/releases/download/mobile-latest/CargoSklad-Android.apk"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 flex items-center justify-center gap-2 min-h-[48px] px-5 rounded-xl font-bold text-sm bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-lg"
+              >
+                <Download className="w-4 h-4" />
+                <span>Скачать новый APK</span>
+              </a>
+            </>
+          ) : (
+            <>
+              <button
+                onClick={onCheckNow}
+                disabled={isChecking || isDownloading}
+                className="flex items-center justify-center gap-2 min-h-[46px] px-4 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold disabled:opacity-50 cursor-pointer sm:w-auto w-full"
+              >
+                <RefreshCw className={`w-4 h-4 ${isChecking ? 'animate-spin' : ''}`} />
+                <span>{isChecking ? 'Проверка...' : 'Проверить'}</span>
+              </button>
 
-          <button
-            onClick={onDownloadUpdate}
-            disabled={isDownloading}
-            className={`flex-1 flex items-center justify-center gap-2 min-h-[48px] px-5 rounded-xl font-bold text-sm transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer ${
-              hasUpdate
-                ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-lg shadow-emerald-500/20'
-                : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40'
-            }`}
-          >
-            <Download className="w-4 h-4" />
-            <span>
-              {isDownloading
-                ? `Скачивание ${downloadProgress}%...`
-                : hasUpdate
-                ? 'Скачать обновление'
-                : 'Скачать и обновить сейчас'}
-            </span>
-          </button>
+              <button
+                onClick={onDownloadUpdate}
+                disabled={isDownloading}
+                className={`flex-1 flex items-center justify-center gap-2 min-h-[48px] px-5 rounded-xl font-bold text-sm transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer ${
+                  hasUpdate
+                    ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-lg shadow-emerald-500/20'
+                    : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40'
+                }`}
+              >
+                <Download className="w-4 h-4" />
+                <span>
+                  {isDownloading
+                    ? `Скачивание ${downloadProgress}%...`
+                    : hasUpdate
+                    ? 'Скачать обновление'
+                    : 'Скачать и обновить сейчас'}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

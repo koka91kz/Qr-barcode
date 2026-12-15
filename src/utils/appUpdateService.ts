@@ -251,6 +251,12 @@ export async function downloadAndInstallAppUpdate(
     }
   }
 
+  if (isNativeCapacitorApp()) {
+    onProgress(100, 'Для обновления APK установите новый установочный пакет...');
+    window.location.href = 'https://github.com/koka91kz/Qr-barcode/releases/download/mobile-latest/CargoSklad-Android.apk';
+    return;
+  }
+
   onProgress(85, 'Установка обновления...');
   const localInfo = getLocalBuildInfo();
   const appliedRecord: AppliedUpdateRecord = {
