@@ -134,6 +134,7 @@ jobs:
   build-ios:
     name: Build iOS IPA (Unsigned)
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -217,15 +218,21 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [build-android, build-ios]
+    if: always() && (needs.build-android.result == 'success' || needs.build-ios.result == 'success')
     runs-on: ubuntu-latest
     steps:
+      - name: Prepare artifacts directory
+        run: mkdir -p artifacts
+
       - name: Download Android APK
+        if: needs.build-android.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: CargoSklad-Android-APK
           path: artifacts
 
       - name: Download iOS IPA
+        if: needs.build-ios.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: CargoSklad-iOS-IPA
@@ -245,6 +252,4 @@ jobs:
           draft: false
           prerelease: false
           make_latest: true
-          files: |
-            artifacts/CargoSklad-Android.apk
-            artifacts/CargoSklad-iOS-unsigned.ipa
+          files: artifacts/*
