@@ -37,6 +37,7 @@ interface InventoryTableProps {
   defaultCurrency?: CurrencyCode;
   onUpdateItem: (item: InventoryItem) => void;
   onDeleteItem: (id: string) => void;
+  onClearAll?: () => void;
   onOpenMovementModal: (item: InventoryItem) => void;
   onOpenAddNewModal: () => void;
   onImportItems: (items: InventoryItem[]) => void;
@@ -52,6 +53,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
   defaultCurrency = 'KZT',
   onUpdateItem,
   onDeleteItem,
+  onClearAll,
   onOpenMovementModal,
   onOpenAddNewModal,
   onImportItems,
@@ -70,6 +72,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
   const [handoverRecipientInput, setHandoverRecipientInput] = useState('');
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   // Sorting
   const [sortField, setSortField] = useState<SortField>('inboundDate');
@@ -426,6 +429,29 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
               <Plus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>Добавить</span>
             </button>
+
+            {onClearAll && items.length > 0 && (
+              <button
+                onClick={() => {
+                  if (!confirmClearAll) {
+                    setConfirmClearAll(true);
+                    setTimeout(() => setConfirmClearAll(false), 4000);
+                    return;
+                  }
+                  onClearAll();
+                  setSelectedIds(new Set());
+                  setConfirmClearAll(false);
+                }}
+                className={`flex items-center justify-center gap-1.5 px-3 min-h-[44px] text-xs font-semibold rounded-xl cursor-pointer transition-colors ${
+                  confirmClearAll
+                    ? 'bg-rose-500 text-white'
+                    : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{confirmClearAll ? 'Точно очистить всё?' : 'Очистить реестр'}</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -645,6 +645,7 @@ app.post('/api/parse-shipping-label', async (req, res) => {
     }
 
     let parsedResult: any = null;
+    let usedVision = false;
 
     // 1. If Gemini AI is available and image provided, run multimodal vision OCR
     if (aiClient && imageBase64) {
@@ -703,13 +704,25 @@ app.post('/api/parse-shipping-label', async (req, res) => {
 
         if (response.text) {
           parsedResult = JSON.parse(response.text);
+          usedVision = true;
         }
       } catch (aiErr) {
-        console.warn('Gemini multimodal OCR failed, falling back to heuristics:', aiErr);
+        console.warn('Gemini multimodal OCR failed, falling back to client OCR/heuristics:', aiErr);
       }
     }
 
-    // 2. Fallback heuristic parser (for text input or if AI unavailable)
+    // If image was sent without labelText and Gemini Vision did NOT run, tell the client to run local Tesseract OCR!
+    if (!parsedResult && imageBase64 && (!labelText || !String(labelText).trim())) {
+      res.json({
+        success: false,
+        usedVision: false,
+        fallbackRequired: true,
+        error: 'Серверный AI Vision не настроен или недоступен — запускаем локальный OCR на устройстве.',
+      });
+      return;
+    }
+
+    // 2. Fallback heuristic parser (for pasted labelText input)
     if (!parsedResult) {
       const raw = (labelText || '').toString();
       let recipientName = '';
@@ -782,6 +795,7 @@ app.post('/api/parse-shipping-label', async (req, res) => {
 
     res.json({
       success: true,
+      usedVision,
       data: parsedResult,
       timestamp: new Date().toISOString(),
     });

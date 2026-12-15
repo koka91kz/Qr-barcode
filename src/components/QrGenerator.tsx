@@ -28,10 +28,10 @@ export const QrGenerator: React.FC<QrGeneratorProps> = ({
   onSendToScanner,
 }) => {
   const [contentType, setContentType] = useState<'barcode1d' | 'url' | 'github' | 'text'>('barcode1d');
-  const [textInput, setTextInput] = useState(initialText || 'CARGO-00195949');
-  const [stickerTitle, setStickerTitle] = useState('Товар из США (Электроника)');
-  const [stickerCountry, setStickerCountry] = useState('🇺🇸 США (Америка)');
-  const [stickerPrice, setStickerPrice] = useState('98 000 ₽');
+  const [textInput, setTextInput] = useState(initialText || 'CARGO-2026-001');
+  const [stickerTitle, setStickerTitle] = useState('Карго-посылка');
+  const [stickerCountry, setStickerCountry] = useState('🇨🇳 Китай');
+  const [stickerPrice, setStickerPrice] = useState('');
   const [printCopies, setPrintCopies] = useState(1);
 
   // QR Options

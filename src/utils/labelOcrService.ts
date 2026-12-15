@@ -186,10 +186,9 @@ async function runOfflineTesseractOcr(
   imageBase64: string,
   fallbackBarcode?: string
 ): Promise<ParsedShippingLabel | null> {
-  try {
+  const tryWithLangs = async (langs: string[]): Promise<ParsedShippingLabel | null> => {
     const { createWorker } = await import('tesseract.js');
-    // Use eng+rus first (faster, smaller traineddata) and parse Chinese track prefixes + Latin/Cyrillic client lines
-    const worker = await createWorker(['eng', 'rus'], 1, {
+    const worker = await createWorker(langs, 1, {
       logger: () => {},
     });
     try {
@@ -199,13 +198,22 @@ async function runOfflineTesseractOcr(
       if (text && text.trim().length > 2) {
         return parseShippingLabelTextLocally(text, fallbackBarcode);
       }
+      return null;
     } finally {
       await worker.terminate();
     }
-  } catch (err) {
-    console.warn('Offline Tesseract OCR unavailable:', err);
+  };
+
+  try {
+    return await tryWithLangs(['eng', 'rus']);
+  } catch {
+    try {
+      return await tryWithLangs(['eng']);
+    } catch (err) {
+      console.warn('Offline Tesseract OCR unavailable:', err);
+      return null;
+    }
   }
-  return null;
 }
 
 export async function parseShippingLabelFromImage(
@@ -227,7 +235,7 @@ export async function parseShippingLabelFromImage(
 
       if (res.ok) {
         const json = await res.json();
-        if (json.success && json.data) {
+        if (json.success && json.usedVision && json.data) {
           const data = json.data as ParsedShippingLabel;
           const country = detectCountryFromBarcodeAndText(
             data.trackingNumber || fallbackBarcode || '',

@@ -100,13 +100,42 @@ const LEGACY_DEMO_IDS = new Set([
   'item_cn_2',
 ]);
 
+const LEGACY_DEMO_BARCODES = new Set([
+  'SF1482930182',
+  'EE019283746CN',
+  'LP00548291038472',
+  'YT8849201938471',
+  '1Z999AA10123456784',
+  '4607089123456',
+]);
+
+const LEGACY_DEMO_TEXT_REGEX =
+  /(?:смирнов\s*а\.?\s*в\.?|smirnov\s*aleksey|кока\s*деньги|koka\s*money|petrova\s*elena|петрова\s*елена|иванов\s*иван|87073512073|dji\s*drone\s*quadcopter)/i;
+
+export function isLegacyDemoRecord(item: any): boolean {
+  if (!item || typeof item !== 'object') return true;
+  const id = String(item.id || '');
+  const barcode = String(item.barcode || '').trim().toUpperCase();
+  const combined = `${item.name || ''} ${item.recipient || ''} ${item.phone || ''} ${item.notes || ''}`;
+
+  if (LEGACY_DEMO_IDS.has(id)) return true;
+  if (/^(?:item_\d+|item_(?:cn|ru|us|eu|kz)_[a-z0-9_]+|demo_[a-z0-9_]+)$/i.test(id)) return true;
+  if (LEGACY_DEMO_BARCODES.has(barcode)) return true;
+  if (LEGACY_DEMO_TEXT_REGEX.test(combined)) return true;
+  return false;
+}
+
 export function loadInventory(): InventoryItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        return parsed.filter((item) => item && !LEGACY_DEMO_IDS.has(item.id));
+        const cleaned = parsed.filter((item) => !isLegacyDemoRecord(item));
+        if (cleaned.length !== parsed.length) {
+          saveInventory(cleaned);
+        }
+        return cleaned;
       }
     }
   } catch (err) {

@@ -126,6 +126,8 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
   const [lastSavedMessage, setLastSavedMessage] = useState<string | LastSavedPayload | null>(null);
   const [csvExportNotice, setCsvExportNotice] = useState<string | null>(null);
   const [ocrError, setOcrError] = useState<string | null>(null);
+  const [capturedSnapshotUrl, setCapturedSnapshotUrl] = useState<string | null>(null);
+  const [rawOcrPreview, setRawOcrPreview] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -188,6 +190,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       setDetectedCode(targetCode);
       setDetectedFormat(preserveScannedCode ? 'ШТРИХКОД + OCR' : 'OCR ЭТИКЕТКИ');
       setDetectedCountry(country);
+      setRawOcrPreview((parsed.rawOcrText || '').trim());
 
       const cleanExtracted = extractPhoneAndCodeFromRecipient(parsed.recipientName || '');
       const finalPhone = normalizeWhatsAppPhone(parsed.recipientPhone || cleanExtracted.phone);
@@ -287,6 +290,9 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       }
 
       // Full-frame OCR capture (Gemini Vision online -> Tesseract local OCR offline) BEFORE opening review card
+      if (snapshotBase64) {
+        setCapturedSnapshotUrl(snapshotBase64);
+      }
       if (snapshotBase64 && autoLabelOcrOnScan) {
         setIsOcrProcessing(true);
         try {
@@ -307,6 +313,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       setDetectedCode(trimmed);
       setDetectedFormat(format);
       setDetectedCountry(country);
+      setRawOcrPreview('');
       setRecipient('');
       setPhone('');
       setClientCode('');
@@ -390,6 +397,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     if (ctx) {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const base64 = canvas.toDataURL('image/jpeg', 0.9);
+      setCapturedSnapshotUrl(base64);
       const [barcodeRes, parsed] = await Promise.all([
         decodeBarcodeFromVideoOrCanvas(video, canvas),
         parseShippingLabelFromImage(base64),
@@ -543,8 +551,9 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
           }
         }
 
+        setCapturedSnapshotUrl(dataUrl);
         const parsed = await parseShippingLabelFromImage(dataUrl, scannedTrack);
-        if (parsed && (parsed.recipientName || parsed.trackingNumber || parsed.recipientPhone)) {
+        if (parsed && (parsed.recipientName || parsed.trackingNumber || parsed.recipientPhone || parsed.rawOcrText)) {
           applyParsedLabel(parsed, scannedTrack);
         } else if (scannedTrack) {
           await handleBarcodeDetected(scannedTrack, scannedFormat);
@@ -620,6 +629,8 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
     // Reset detected form
     setDetectedCode(null);
+    setCapturedSnapshotUrl(null);
+    setRawOcrPreview('');
     setProductName('');
     setRecipient('');
     setPhone('');
@@ -1051,12 +1062,54 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
             </div>
 
             <button
-              onClick={() => setDetectedCode(null)}
+              onClick={() => {
+                setDetectedCode(null);
+                setCapturedSnapshotUrl(null);
+                setRawOcrPreview('');
+              }}
               className="px-4 min-h-[40px] bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs rounded-xl cursor-pointer self-start sm:self-center"
             >
               Отменить
             </button>
           </div>
+
+          {capturedSnapshotUrl && (
+            <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col sm:flex-row items-start sm:items-center gap-3">
+              <img
+                src={capturedSnapshotUrl}
+                alt="Снимок этикетки"
+                className="w-24 h-20 object-cover rounded-lg border border-slate-700 shrink-0"
+              />
+              <div className="flex-1 min-w-0 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-slate-300 font-semibold">
+                    Снимок этикетки сохранён для OCR
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isBackgroundOcr}
+                    onClick={async () => {
+                      if (!capturedSnapshotUrl) return;
+                      setIsBackgroundOcr(true);
+                      const parsed = await parseShippingLabelFromImage(capturedSnapshotUrl, detectedCode || undefined);
+                      if (parsed) {
+                        applyParsedLabel(parsed, detectedCode || undefined);
+                      }
+                      setIsBackgroundOcr(false);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold cursor-pointer"
+                  >
+                    {isBackgroundOcr ? 'Распознавание...' : 'Повторить OCR'}
+                  </button>
+                </div>
+                {rawOcrPreview && (
+                  <p className="text-slate-400 font-mono text-[10px] line-clamp-2 break-all">
+                    Текст: {rawOcrPreview}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           {isBackgroundOcr && (
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">

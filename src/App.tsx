@@ -25,6 +25,7 @@ import {
   calculateInventoryStats,
   loadTariffSettings,
   saveTariffSettings,
+  isLegacyDemoRecord,
 } from './utils/inventoryStorage';
 import {
   WarehouseInfo,
@@ -129,10 +130,11 @@ export default function App() {
     hasLoadedNonEmptyCloudRef.current = false;
 
     const unsub = subscribeWarehouseParcels(warehouseInfo.id, (cloudItems) => {
-      setCloudCount(cloudItems.length);
-      if (cloudItems.length > 0) {
+      const cleaned = cloudItems.filter((item) => !isLegacyDemoRecord(item));
+      setCloudCount(cleaned.length);
+      if (cleaned.length > 0) {
         hasLoadedNonEmptyCloudRef.current = true;
-        setItems(cloudItems);
+        setItems(cleaned);
       } else if (hasLoadedNonEmptyCloudRef.current) {
         setItems([]);
       }
@@ -176,6 +178,16 @@ export default function App() {
     if (firebaseUser && warehouseInfo) {
       void deleteCloudParcel(warehouseInfo.id, id).catch((err) => {
         setCloudError(err?.message || 'Не удалось удалить посылку из облака.');
+      });
+    }
+  };
+
+  const handleClearAllItems = () => {
+    const idsToDelete = items.map((i) => i.id);
+    setItems([]);
+    if (firebaseUser && warehouseInfo) {
+      idsToDelete.forEach((id) => {
+        void deleteCloudParcel(warehouseInfo.id, id).catch(() => {});
       });
     }
   };
@@ -409,6 +421,7 @@ export default function App() {
               defaultCurrency={tariffSettings.defaultCurrency}
               onUpdateItem={handleUpdateItem}
               onDeleteItem={handleDeleteItem}
+              onClearAll={handleClearAllItems}
               onOpenMovementModal={handleOpenMovement}
               onOpenAddNewModal={() => setIsAddNewModalOpen(true)}
               onImportItems={handleImportItems}

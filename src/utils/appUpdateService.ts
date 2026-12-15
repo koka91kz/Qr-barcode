@@ -101,13 +101,42 @@ export function initAppServiceWorker(onNeedRefresh?: () => void): void {
   }
   swInitialized = true;
 
+  // In dev mode, proactively clear any previously registered dev-sw or stale caches
+  // so code updates always appear immediately without old cached bundles.
+  if (!import.meta.env.PROD) {
+    void navigator.serviceWorker.getRegistrations().then(async (regs) => {
+      if (regs.length > 0) {
+        await Promise.all(regs.map((r) => r.unregister()));
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        window.location.reload();
+      }
+    }).catch(() => {});
+    return;
+  }
+
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
+
   updateSWFn = registerSW({
     immediate: true,
     onNeedRefresh() {
       needRefreshCallback?.();
+      if (updateSWFn) {
+        void updateSWFn(true);
+      }
     },
     onRegisteredSW(_swUrl, registration) {
       swRegistration = registration;
+      if (registration) {
+        void registration.update();
+      }
     },
   });
 }
