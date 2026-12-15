@@ -29,7 +29,11 @@ import {
   PaymentStatus,
   WarehouseTariffSettings,
 } from '../types/inventory';
-import { detectCountryFromBarcode } from '../utils/barcodeCountryDetector';
+import {
+  KNOWN_COUNTRIES,
+  detectCountryFromBarcode,
+  detectCountryFromBarcodeAndText,
+} from '../utils/barcodeCountryDetector';
 import {
   calculateTariffCost,
   getCurrencySymbol,
@@ -38,9 +42,9 @@ import {
 import { decodeBarcodeFromVideoOrCanvas, initBarcodeDetector } from '../utils/universalBarcodeDetector';
 import {
   parseShippingLabelFromImage,
+  parseShippingLabelFromText,
   extractPhoneAndCodeFromRecipient,
-  CHINA_SHIPPING_PRESETS,
-  ParsedShippingLabel
+  ParsedShippingLabel,
 } from '../utils/labelOcrService';
 import {
   buildParcelWhatsAppLink,
@@ -70,7 +74,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
   onOpenExcelExport,
   onOpenTariffModal,
 }) => {
-  const [activeMode, setActiveMode] = useState<'camera' | 'upload' | 'manual' | 'china_presets'>('camera');
+  const [activeMode, setActiveMode] = useState<'camera' | 'upload' | 'manual'>('camera');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -154,52 +158,81 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
   const applyParsedLabel = useCallback(
     (parsed: ParsedShippingLabel, preserveScannedCode?: string) => {
       const targetCode =
-        preserveScannedCode ||
-        parsed.trackingNumber ||
-        `CN-${Date.now().toString().slice(-8)}`;
-      const country = detectCountryFromBarcode(targetCode);
+        (preserveScannedCode || parsed.trackingNumber || '').trim() ||
+        `TRK-${Date.now().toString().slice(-8)}`;
+      const combinedText = [
+        parsed.originCountry || '',
+        parsed.logisticsProvider || '',
+        parsed.recipientName || '',
+        parsed.rawOcrText || '',
+      ]
+        .join(' ')
+        .trim();
+
+      let country = detectCountryFromBarcodeAndText(targetCode, combinedText);
+      if (country.code === 'UNKNOWN' && parsed.originCountry) {
+        const lowerOrigin = parsed.originCountry.toLowerCase();
+        if (lowerOrigin.includes('китай') || lowerOrigin.includes('china')) {
+          country = { name: 'Китай', code: 'CN', flag: '🇨🇳', source: parsed.logisticsProvider || 'Распознано по этикетке' };
+        } else if (lowerOrigin.includes('росс') || lowerOrigin.includes('russia')) {
+          country = { name: 'Россия', code: 'RU', flag: '🇷🇺', source: parsed.logisticsProvider || 'Распознано по этикетке' };
+        } else if (lowerOrigin.includes('казах') || lowerOrigin.includes('kazakh')) {
+          country = { name: 'Казахстан', code: 'KZ', flag: '🇰🇿', source: parsed.logisticsProvider || 'Распознано по этикетке' };
+        } else if (lowerOrigin.includes('сша') || lowerOrigin.includes('usa')) {
+          country = { name: 'США (Америка)', code: 'US', flag: '🇺🇸', source: parsed.logisticsProvider || 'Распознано по этикетке' };
+        } else if (lowerOrigin.includes('турц') || lowerOrigin.includes('turkey')) {
+          country = { name: 'Турция', code: 'TR', flag: '🇹🇷', source: parsed.logisticsProvider || 'Распознано по этикетке' };
+        }
+      }
 
       setDetectedCode(targetCode);
-      setDetectedFormat(preserveScannedCode ? 'ШТРИХКОД + AI-ЭТИКЕТКА' : 'КИТАЙ_НАКЛАДНАЯ');
-      setDetectedCountry(
-        country.code !== 'UNKNOWN'
-          ? country
-          : {
-              name: parsed.originCountry || 'Китай',
-              code: 'CN',
-              flag: '🇨🇳',
-              source: parsed.logisticsProvider || 'Логистика Китая (Yunda/Cainiao)',
-            }
-      );
+      setDetectedFormat(preserveScannedCode ? 'ШТРИХКОД + OCR' : 'OCR ЭТИКЕТКИ');
+      setDetectedCountry(country);
 
       const cleanExtracted = extractPhoneAndCodeFromRecipient(parsed.recipientName || '');
       const finalPhone = normalizeWhatsAppPhone(parsed.recipientPhone || cleanExtracted.phone);
       const finalCode = (parsed.clientCode || cleanExtracted.clientCode || '').toUpperCase();
       const finalName = cleanExtracted.cleanName || parsed.recipientName || '';
 
-      if (finalName) setRecipient(finalName);
-      if (finalPhone) setPhone(finalPhone);
-      if (finalCode) setClientCode(finalCode);
+      setRecipient(finalName);
+      setPhone(finalPhone);
+      setClientCode(finalCode);
 
-      if (parsed.goodsDescription) setProductName(parsed.goodsDescription);
-      if (parsed.quantity && parsed.quantity > 0) setQuantity(parsed.quantity);
+      if (parsed.goodsDescription) {
+        setProductName(parsed.goodsDescription);
+      } else {
+        setProductName(
+          country.code === 'CN'
+            ? 'Карго из Китая'
+            : country.code === 'UNKNOWN'
+            ? 'Посылка'
+            : `Посылка (${country.name})`
+        );
+      }
+
+      setQuantity(parsed.quantity && parsed.quantity > 0 ? parsed.quantity : 1);
 
       if (parsed.weightKg && parsed.weightKg > 0) {
         applyWeightWithTariff(String(parsed.weightKg));
+      } else {
+        setWeightKg('');
+        setPrice('');
       }
 
       const noteParts: string[] = [];
       if (parsed.logisticsProvider) noteParts.push(parsed.logisticsProvider);
       if (parsed.destinationCity) noteParts.push(`Город: ${parsed.destinationCity}`);
-      if (noteParts.length > 0) setNotes(noteParts.join(' · '));
+      setNotes(noteParts.join(' · '));
       setStatus('inbound');
+      setPaymentStatus('unpaid');
+      setCurrency(tariffSettings.defaultCurrency);
     },
-    [applyWeightWithTariff]
+    [applyWeightWithTariff, tariffSettings.defaultCurrency]
   );
 
   // Trigger when a barcode or QR code is detected
   const handleBarcodeDetected = useCallback(
-    (code: string, format: string = 'BARCODE', snapshotBase64?: string) => {
+    async (code: string, format: string = 'BARCODE', snapshotBase64?: string) => {
       const trimmed = code.trim();
       if (!trimmed) return;
 
@@ -219,7 +252,12 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
         const autoItem: InventoryItem = {
           id: `cargo_batch_${now}`,
           barcode: trimmed,
-          name: country.code === 'CN' ? 'Карго из Китая' : `${country.name}: Посылка`,
+          name:
+            country.code === 'CN'
+              ? 'Карго из Китая'
+              : country.code === 'UNKNOWN'
+              ? 'Посылка (Импорт)'
+              : `Посылка (${country.name})`,
           country: country.name,
           countryCode: country.code,
           flag: country.flag,
@@ -235,7 +273,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
               id: `h_batch_${now}`,
               timestamp: new Date().toISOString(),
               action: 'arrival',
-              statusLabel: `Потоковый приход из ${country.flag} ${country.name}`,
+              statusLabel: `Потоковый приход (${country.flag} ${country.name})`,
               quantity: 1,
             },
           ],
@@ -248,36 +286,46 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
         return;
       }
 
-      // Detailed intake form opens immediately
+      // Full-frame OCR capture (Gemini Vision online -> Tesseract local OCR offline) BEFORE opening review card
+      if (snapshotBase64 && autoLabelOcrOnScan) {
+        setIsOcrProcessing(true);
+        try {
+          const parsed = await parseShippingLabelFromImage(snapshotBase64, trimmed);
+          if (parsed) {
+            applyParsedLabel(parsed, trimmed);
+            setIsOcrProcessing(false);
+            return;
+          }
+        } catch {
+          // fall through to barcode-only review form
+        } finally {
+          setIsOcrProcessing(false);
+        }
+      }
+
+      // Open editable review card with detected barcode & country
       setDetectedCode(trimmed);
       setDetectedFormat(format);
       setDetectedCountry(country);
+      setRecipient('');
+      setPhone('');
+      setClientCode('');
+      setQuantity(1);
+      setWeightKg('');
+      setPrice('');
+      setNotes('');
       setProductName(
         country.code === 'CN'
           ? 'Карго из Китая'
           : country.code === 'US'
           ? 'Товар из США'
           : country.code === 'RU'
-          ? 'Поставка из России'
-          : 'Зарубежный товар'
+          ? 'Посылка из России'
+          : 'Посылка'
       );
       setStatus('inbound');
       setPaymentStatus('unpaid');
       setCurrency(tariffSettings.defaultCurrency);
-
-      // Auto-capture and recognize recipient/phone/cargo code/qty from the same frame!
-      if (snapshotBase64 && autoLabelOcrOnScan) {
-        setIsBackgroundOcr(true);
-        parseShippingLabelFromImage(snapshotBase64)
-          .then((parsed) => {
-            if (parsed) {
-              applyParsedLabel(parsed, trimmed);
-            }
-          })
-          .finally(() => {
-            setIsBackgroundOcr(false);
-          });
-      }
     },
     [
       applyParsedLabel,
@@ -297,8 +345,8 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
     if (video.readyState === video.HAVE_ENOUGH_DATA) {
       if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-        canvas.width = video.videoWidth || 640;
-        canvas.height = video.videoHeight || 480;
+        canvas.width = video.videoWidth || 1280;
+        canvas.height = video.videoHeight || 720;
       }
 
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -311,12 +359,12 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
         let snapshot: string | undefined;
         if (autoLabelOcrOnScan && !isBatchMode) {
           try {
-            snapshot = canvas.toDataURL('image/jpeg', 0.85);
+            snapshot = canvas.toDataURL('image/jpeg', 0.9);
           } catch {
             // ignore snapshot failure
           }
         }
-        handleBarcodeDetected(result.rawValue, result.format, snapshot);
+        void handleBarcodeDetected(result.rawValue, result.format, snapshot);
         if (!isBatchMode) {
           return;
         }
@@ -326,26 +374,34 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     animationFrameId.current = requestAnimationFrame(scanVideoFrame);
   }, [autoLabelOcrOnScan, cameraActive, handleBarcodeDetected, isBatchMode, isOcrProcessing]);
 
-  // Manual 1-tap snapshot OCR
+  // Manual 1-tap snapshot OCR (captures full label + barcode from frame)
   const handleCaptureAndRecognizeRecipient = async () => {
     if (!videoRef.current || !canvasRef.current) return;
 
     setIsOcrProcessing(true);
+    setOcrError(null);
     playScanBeep();
 
     const video = videoRef.current;
     const canvas = canvasRef.current;
     canvas.width = video.videoWidth || 1280;
     canvas.height = video.videoHeight || 720;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (ctx) {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const base64 = canvas.toDataURL('image/jpeg', 0.88);
-      const parsed = await parseShippingLabelFromImage(base64);
+      const base64 = canvas.toDataURL('image/jpeg', 0.9);
+      const [barcodeRes, parsed] = await Promise.all([
+        decodeBarcodeFromVideoOrCanvas(video, canvas),
+        parseShippingLabelFromImage(base64),
+      ]);
+      const scannedTrack = barcodeRes?.rawValue?.trim() || undefined;
+
       if (parsed) {
-        applyParsedLabel(parsed);
+        applyParsedLabel(parsed, scannedTrack);
+      } else if (scannedTrack) {
+        await handleBarcodeDetected(scannedTrack, barcodeRes?.format || 'BARCODE');
       } else {
-        setOcrError('Не удалось разобрать текст на снимке. Введите трек или сфотографируйте ближе.');
+        setOcrError('Не удалось разобрать этикетку. Поднесите камеру ближе или введите трек вручную.');
       }
     }
     setIsOcrProcessing(false);
@@ -462,7 +518,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     };
   }, [cameraActive, scanVideoFrame]);
 
-  // Decode from file/image
+  // Decode from file/image (runs both barcode decode and full-frame OCR)
   const processImageFile = (file: File) => {
     setOcrError(null);
     const reader = new FileReader();
@@ -470,27 +526,30 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       const dataUrl = e.target?.result as string;
       setIsOcrProcessing(true);
 
-      const parsed = await parseShippingLabelFromImage(dataUrl);
-      if (parsed && (parsed.recipientName || parsed.trackingNumber)) {
-        applyParsedLabel(parsed);
-        setIsOcrProcessing(false);
-        return;
-      }
-
       const img = new Image();
       img.onload = async () => {
         const canvas = document.createElement('canvas');
         canvas.width = img.width;
         canvas.height = img.height;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        let scannedTrack: string | undefined;
+        let scannedFormat = 'BARCODE';
         if (ctx) {
           ctx.drawImage(img, 0, 0);
           const result = await decodeBarcodeFromVideoOrCanvas(canvas, canvas);
           if (result && result.rawValue) {
-            handleBarcodeDetected(result.rawValue, result.format, dataUrl);
-          } else {
-            setOcrError('Штрих-код или этикетка не распознаны. Сделайте более чёткое фото при хорошем свете.');
+            scannedTrack = result.rawValue.trim();
+            scannedFormat = result.format;
           }
+        }
+
+        const parsed = await parseShippingLabelFromImage(dataUrl, scannedTrack);
+        if (parsed && (parsed.recipientName || parsed.trackingNumber || parsed.recipientPhone)) {
+          applyParsedLabel(parsed, scannedTrack);
+        } else if (scannedTrack) {
+          await handleBarcodeDetected(scannedTrack, scannedFormat);
+        } else {
+          setOcrError('Штрих-код или этикетка не распознаны. Сделайте более чёткое фото при хорошем свете.');
         }
         setIsOcrProcessing(false);
       };
@@ -502,7 +561,8 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
   // Submit registered cargo
   const handleSaveToInventory = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!detectedCode) return;
+    const cleanBarcode = (detectedCode || '').trim();
+    if (!cleanBarcode) return;
 
     const isDelivered = status === 'delivered';
     const parsedFromInput = extractPhoneAndCodeFromRecipient(recipient);
@@ -513,8 +573,8 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
     const newItem: InventoryItem = {
       id: `cargo_${Date.now()}`,
-      barcode: detectedCode,
-      name: productName.trim() || 'Посылка из Китая',
+      barcode: cleanBarcode,
+      name: productName.trim() || (detectedCountry.code === 'CN' ? 'Карго из Китая' : 'Посылка'),
       country: detectedCountry.name,
       countryCode: detectedCountry.code,
       flag: detectedCountry.flag,
@@ -721,17 +781,6 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 <span>Фото этикетки</span>
               </button>
               <button
-                onClick={() => setActiveMode('china_presets')}
-                className={`flex items-center gap-1.5 px-3 min-h-[42px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                  activeMode === 'china_presets'
-                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <ScanText className="w-3.5 h-3.5" />
-                <span>Примеры (Китай)</span>
-              </button>
-              <button
                 onClick={() => setActiveMode('manual')}
                 className={`flex items-center gap-1.5 px-3 min-h-[42px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                   activeMode === 'manual'
@@ -740,7 +789,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 }`}
               >
                 <Keyboard className="w-3.5 h-3.5" />
-                <span>Вручную</span>
+                <span>Вручную / Текст</span>
               </button>
             </div>
 
@@ -904,59 +953,6 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
             </div>
           )}
 
-          {activeMode === 'china_presets' && (
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-6 space-y-4">
-              <div>
-                <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                  <ScanText className="w-4 h-4 text-emerald-400" />
-                  <span>Примеры китайских накладных с именами и телефонами</span>
-                </h4>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Нажмите «Принять груз» — подставятся страна, карго-код, имя, телефон и количество мест:
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {CHINA_SHIPPING_PRESETS.map((preset, idx) => (
-                  <div
-                    key={idx}
-                    className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500/50 transition-all flex flex-col justify-between space-y-3"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="font-bold text-xs text-white">{preset.title}</span>
-                        <span className="text-[10px] font-mono text-emerald-400">
-                          {preset.provider}
-                        </span>
-                      </div>
-
-                      <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300 whitespace-pre-line leading-relaxed">
-                        {preset.sampleLabelText}
-                      </div>
-                    </div>
-
-                    <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
-                      <div className="text-[11px] text-purple-300 font-medium flex items-center gap-1 min-w-0 truncate">
-                        <User className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                        <span className="truncate">
-                          {preset.data.clientCode ? `${preset.data.clientCode} · ` : ''}
-                          {preset.data.recipientName}
-                        </span>
-                      </div>
-
-                      <button
-                        onClick={() => applyParsedLabel(preset.data)}
-                        className="px-4 min-h-[44px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 text-xs font-bold rounded-xl transition-colors cursor-pointer shrink-0"
-                      >
-                        Принять груз
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {activeMode === 'upload' && (
             <div
               onDragOver={(e) => {
@@ -982,7 +978,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 Фото этикетки с телефона
               </h4>
               <p className="text-xs text-slate-400 max-w-sm mb-5">
-                Выберите снимок из галереи или сфотографируйте накладную — приложение определит получателя, телефон, код и трек-номер.
+                Выберите снимок из галереи или сфотографируйте накладную — приложение распознает страну, трек, получателя, телефон и кол-во мест.
               </p>
               <label className="inline-flex items-center justify-center px-5 min-h-[48px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 text-xs font-bold rounded-xl cursor-pointer transition-colors shadow-sm">
                 <span>Выбрать фото или снять на камеру</span>
@@ -1001,32 +997,41 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
           )}
 
           {activeMode === 'manual' && (
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-6">
-              <label className="block text-xs font-medium text-slate-300 mb-2">
-                Введите трек-номер посылки из Китая (4658..., LP..., YT..., SF...):
+            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-6 space-y-3">
+              <label className="block text-xs font-medium text-slate-300">
+                Введите трек-номер ИЛИ вставьте весь текст с накладной:
               </label>
-              <div className="flex flex-col sm:flex-row gap-2.5">
-                <input
-                  type="text"
-                  value={manualCode}
-                  onChange={(e) => setManualCode(e.target.value)}
-                  placeholder="Например: 465837303070476"
-                  className="flex-1 min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
-                />
-                <button
-                  onClick={() => {
-                    if (manualCode.trim()) handleBarcodeDetected(manualCode.trim());
-                  }}
-                  className="px-5 min-h-[44px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 text-slate-950 font-bold text-xs rounded-xl cursor-pointer"
-                >
-                  Распознать
-                </button>
-              </div>
+              <textarea
+                rows={3}
+                value={manualCode}
+                onChange={(e) => setManualCode(e.target.value)}
+                placeholder="Трек-номер или полный текст этикетки (получатель, телефон, кол-во)..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+              />
+              <button
+                onClick={async () => {
+                  const trimmed = manualCode.trim();
+                  if (!trimmed) return;
+                  if (trimmed.includes('\n') || trimmed.includes(' ') || trimmed.length > 24) {
+                    setIsOcrProcessing(true);
+                    const parsed = await parseShippingLabelFromText(trimmed);
+                    applyParsedLabel(parsed);
+                    setIsOcrProcessing(false);
+                  } else {
+                    await handleBarcodeDetected(trimmed, 'MANUAL');
+                  }
+                  setManualCode('');
+                }}
+                disabled={isOcrProcessing || !manualCode.trim()}
+                className="w-full sm:w-auto px-6 min-h-[44px] bg-emerald-400 active:scale-[0.98] hover:bg-emerald-300 disabled:opacity-50 text-slate-950 font-bold text-xs rounded-xl cursor-pointer"
+              >
+                {isOcrProcessing ? 'Распознавание...' : 'Распознать и проверить'}
+              </button>
             </div>
           )}
         </div>
       ) : (
-        /* INTAKE / REGISTRATION CARD */
+        /* INTAKE / MANUAL VERIFICATION CARD */
         <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 sm:p-6 shadow-2xl space-y-4 sm:space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
             <div className="flex items-center gap-3 min-w-0">
@@ -1034,14 +1039,14 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap text-xs font-mono">
                   <span className="font-bold text-emerald-400 uppercase tracking-wider">
-                    {detectedCountry.name}
+                    Проверка перед сохранением
                   </span>
                   <span className="text-slate-500">·</span>
                   <span className="text-slate-400">{detectedCountry.source || detectedFormat}</span>
                 </div>
-                <h3 className="text-lg sm:text-xl font-bold text-white font-mono mt-0.5 break-all">
-                  Трек: {detectedCode}
-                </h3>
+                <div className="text-sm text-slate-300 mt-0.5">
+                  Проверьте распознанные поля и при необходимости поправьте перед сохранением.
+                </div>
               </div>
             </div>
 
@@ -1061,6 +1066,48 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
           )}
 
           <form onSubmit={handleSaveToInventory} className="space-y-4 text-xs">
+            {/* Editable Country & Tracking Number */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">
+                  Страна отправления:
+                </label>
+                <select
+                  value={detectedCountry.code}
+                  onChange={(e) => {
+                    const code = e.target.value;
+                    const entry = KNOWN_COUNTRIES[code] || KNOWN_COUNTRIES.UNKNOWN;
+                    setDetectedCountry({
+                      code,
+                      name: entry.name,
+                      flag: entry.flag,
+                      source: 'Выбрано вручную',
+                    });
+                  }}
+                  className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-base sm:text-xs text-white font-medium focus:outline-none focus:border-emerald-400"
+                >
+                  {Object.entries(KNOWN_COUNTRIES).map(([code, meta]) => (
+                    <option key={code} value={code}>
+                      {meta.flag} {meta.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">
+                  Трек-номер / Штрих-код:
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={detectedCode || ''}
+                  onChange={(e) => setDetectedCode(e.target.value)}
+                  placeholder="Введите трек-номер"
+                  className="w-full min-h-[44px] bg-slate-950 border border-emerald-500/40 rounded-xl px-3.5 py-2 text-base sm:text-xs text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+            </div>
             {/* Status Selector */}
             <div>
               <label className="block text-slate-300 font-semibold mb-2">
@@ -1101,7 +1148,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                   type="text"
                   value={recipient}
                   onChange={(e) => setRecipient(e.target.value)}
-                  placeholder="Marina / Иванов"
+                  placeholder="Имя клиента"
                   className="w-full min-h-[44px] bg-slate-950 border border-purple-500/50 rounded-xl px-3 py-2 text-base sm:text-xs text-white font-medium focus:outline-none focus:border-purple-400"
                 />
               </div>
@@ -1115,7 +1162,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                   type="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="87073512073"
+                  placeholder="+7 / 87..."
                   className="w-full min-h-[44px] bg-slate-950 border border-[#25D366]/40 rounded-xl px-3 py-2 text-base sm:text-xs text-white font-mono focus:outline-none focus:border-[#25D366]"
                 />
               </div>
@@ -1129,7 +1176,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                   type="text"
                   value={clientCode}
                   onChange={(e) => setClientCode(e.target.value.toUpperCase())}
-                  placeholder="BKS1"
+                  placeholder="Код на этикетке"
                   className="w-full min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-base sm:text-xs text-emerald-300 font-mono uppercase focus:outline-none focus:border-emerald-400"
                 />
               </div>

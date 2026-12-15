@@ -163,7 +163,7 @@ export const QuickIssueView: React.FC<QuickIssueViewProps> = ({
               <span>Быстрая выдача клиенту</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Введите последние 4 цифры трека или телефона, карго-код (например BKS1) или имя.
+              Введите последние 4 цифры трека или телефона, карго-код или имя получателя.
             </p>
           </div>
 
@@ -184,7 +184,7 @@ export const QuickIssueView: React.FC<QuickIssueViewProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Например: 0476, 2073, BKS1 или Marina..."
+            placeholder="Последние 4 цифры трека, телефон, код или имя..."
             className="w-full min-h-[50px] bg-slate-950 border border-emerald-500/40 rounded-2xl pl-11 pr-11 py-3 text-base text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 shadow-inner"
           />
           {query && (

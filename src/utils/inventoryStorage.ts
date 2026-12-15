@@ -94,115 +94,25 @@ export function extractNormalizedPhone(item: Pick<InventoryItem, 'phone' | 'reci
   return digits;
 }
 
-const INITIAL_DEMO_ITEMS: InventoryItem[] = [
-  {
-    id: 'item_cn_yunda',
-    barcode: '465837303070476',
-    name: 'Сборное карго (Иу, 3 места)',
-    country: 'Китай',
-    countryCode: 'CN',
-    flag: '🇨🇳',
-    status: 'in_stock',
-    quantity: 3,
-    weightKg: 4.2,
-    price: 9450,
-    currency: 'KZT',
-    inboundDate: new Date().toISOString(),
-    recipient: 'Marina',
-    phone: '77073512073',
-    clientCode: 'BKS1',
-    paymentStatus: 'unpaid',
-    paidAmount: 0,
-    warehouseLocation: 'Стеллаж A-01',
-    notes: 'Yunda Express · 入仓号: BKS1 Marina',
-    history: [
-      {
-        id: 'h_cn_yunda',
-        timestamp: new Date().toISOString(),
-        action: 'arrival',
-        statusLabel: 'Приход из Китая (BKS1 Marina, 3 шт.)',
-        quantity: 3,
-        recipient: 'Marina',
-      },
-    ],
-  },
-  {
-    id: 'item_cn_1',
-    barcode: 'LP005829183719CN',
-    name: 'Электроника и Смартфон (Cainiao)',
-    country: 'Китай',
-    countryCode: 'CN',
-    flag: '🇨🇳',
-    status: 'inbound',
-    quantity: 1,
-    weightKg: 0.45,
-    price: 2200,
-    currency: 'RUB',
-    inboundDate: new Date().toISOString(),
-    recipient: 'Иванов Иван',
-    phone: '79161234567',
-    clientCode: 'MSK01',
-    paymentStatus: 'unpaid',
-    paidAmount: 0,
-    warehouseLocation: 'Зона приемки Китая',
-    notes: 'Шэньчжэнь Cainiao Global',
-    history: [
-      {
-        id: 'h_cn_1',
-        timestamp: new Date().toISOString(),
-        action: 'arrival',
-        statusLabel: 'Приход из Китая (Иванов Иван)',
-        quantity: 1,
-        recipient: 'Иванов Иван',
-      },
-    ],
-  },
-  {
-    id: 'item_cn_2',
-    barcode: 'YT24091827364',
-    name: 'Текстиль и Одежда (YunExpress Карго)',
-    country: 'Китай',
-    countryCode: 'CN',
-    flag: '🇨🇳',
-    status: 'in_stock',
-    quantity: 2,
-    weightKg: 2.1,
-    price: 4725,
-    currency: 'KZT',
-    inboundDate: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-    recipient: 'Петрова Елена',
-    phone: '77015554433',
-    clientCode: 'ALA22',
-    paymentStatus: 'paid',
-    paidAmount: 4725,
-    warehouseLocation: 'Стеллаж B-02',
-    notes: 'Гуанчжоу авиа',
-    history: [
-      {
-        id: 'h_cn_2',
-        timestamp: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-        action: 'arrival',
-        statusLabel: 'Принят на склад (Петрова Елена)',
-        quantity: 2,
-        recipient: 'Петрова Елена',
-      },
-    ],
-  },
-];
+const LEGACY_DEMO_IDS = new Set([
+  'item_cn_yunda',
+  'item_cn_1',
+  'item_cn_2',
+]);
 
 export function loadInventory(): InventoryItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item) => item && !LEGACY_DEMO_IDS.has(item.id));
       }
     }
   } catch (err) {
     console.warn('Failed to load inventory from storage:', err);
   }
-  return INITIAL_DEMO_ITEMS;
+  return [];
 }
 
 export function saveInventory(items: InventoryItem[]) {

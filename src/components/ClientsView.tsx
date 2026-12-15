@@ -169,10 +169,10 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     ].filter(Boolean);
 
     targetItems.slice(0, 15).forEach((item, idx) => {
-      const shelf = item.warehouseLocation ? ` | Полкa: ${item.warehouseLocation}` : '';
+      const shelf = item.warehouseLocation ? ` | Полка: ${item.warehouseLocation}` : '';
       const weight = item.weightKg ? ` | ${item.weightKg} кг` : '';
       lines.push(
-        `${idx + 1}. *${item.barcode}* (${item.quantity} шт.${weight}) — ${STATUS_LABELS[item.status]}${shelf}`
+        `${idx + 1}. ${item.flag} ${item.country} *${item.barcode}* (${item.quantity} шт.${weight}) — ${STATUS_LABELS[item.status]}${shelf}`
       );
     });
 

@@ -214,7 +214,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="87073512073"
+                placeholder="+7 700 000 00 00"
                 className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-[#25D366]"
               />
             </div>
@@ -224,7 +224,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 type="text"
                 value={clientCode}
                 onChange={(e) => setClientCode(e.target.value.toUpperCase())}
-                placeholder="BKS1"
+                placeholder="Код на этикетке"
                 className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-emerald-300 font-mono uppercase focus:outline-none focus:border-emerald-400"
               />
             </div>

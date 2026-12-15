@@ -79,11 +79,11 @@ export function detectCountryFromBarcode(code: string): CountryOrigin {
     };
   }
 
-  // 3. Russia (CDEK 10 digits, Russian Post 14 digits NOT matching Chinese courier ranges, endsWith RU)
+  // 3. Russia ONLY when explicitly Russian (endsWith RU, CDEK prefix, or 14-digit Russian Post)
   if (
     trimmed.endsWith('RU') ||
-    /^(10|11|12|14|19|60|62|63|69|80)\d{12}$/.test(trimmed) ||
-    /^\d{10}$/.test(trimmed)
+    trimmed.startsWith('CDEK') ||
+    /^(10|11|12|14|19|60|62|63|69|80)\d{12}$/.test(trimmed)
   ) {
     return {
       name: 'Россия',
@@ -292,11 +292,68 @@ export function detectCountryFromBarcode(code: string): CountryOrigin {
     }
   }
 
-  // Default fallback
+  // Default fallback (NEVER force Russia!)
   return {
-    name: 'Импорт (Зарубеж)',
+    name: 'Страна не определена',
     code: 'UNKNOWN',
     flag: '🌐',
-    source: 'Ручной ввод / Внутренний код',
+    source: 'Проверьте страну вручную',
   };
 }
+
+/**
+ * Combines barcode prefix analysis with OCR label text signals (Chinese characters,
+ * Yunda/ZTO/STO/Cainiao keywords, Russian postal indexes/cities, etc.).
+ */
+export function detectCountryFromBarcodeAndText(
+  code: string,
+  labelText?: string
+): CountryOrigin {
+  const byBarcode = detectCountryFromBarcode(code);
+  const text = (labelText || '').trim();
+  if (!text) return byBarcode;
+
+  const hasChineseText =
+    /[\u4e00-\u9fff]/.test(text) ||
+    /\b(yunda|zto|sto|yto|cainiao|yunexpress|sf\s*express|j&t|china|yiwu|guangzhou|shenzhen|zhejiang|guangdong)\b/i.test(
+      text
+    );
+
+  if (hasChineseText) {
+    return {
+      name: 'Китай',
+      code: 'CN',
+      flag: '🇨🇳',
+      source:
+        byBarcode.code === 'CN'
+          ? byBarcode.source
+          : 'Распознано по китайской накладной (OCR)',
+    };
+  }
+
+  const hasExplicitRussia =
+    /(?:почта\s*россии|сдэк|cdek|москва|санкт-петербург|россия|russian\s*federation|\b\d{6}\b\s*(?:г\.|москва|казань|екатеринбург|новосибирск))/i.test(
+      text
+    );
+
+  if (hasExplicitRussia && byBarcode.code === 'UNKNOWN') {
+    return {
+      name: 'Россия',
+      code: 'RU',
+      flag: '🇷🇺',
+      source: 'Распознано по тексту накладной (РФ)',
+    };
+  }
+
+  if (/(?:казахстан|алматы|астана|шымкент|караганда|каспи|казпочта)/i.test(text) && byBarcode.code === 'UNKNOWN') {
+    return {
+      name: 'Казахстан',
+      code: 'KZ',
+      flag: '🇰🇿',
+      source: 'Распознано по тексту накладной (KZ)',
+    };
+  }
+
+  return byBarcode;
+}
+

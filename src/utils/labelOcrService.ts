@@ -1,3 +1,5 @@
+import { detectCountryFromBarcodeAndText } from './barcodeCountryDetector';
+
 export interface ParsedShippingLabel {
   recipientName: string;
   recipientPhone?: string;
@@ -5,13 +7,26 @@ export interface ParsedShippingLabel {
   trackingNumber: string;
   goodsDescription: string;
   originCountry: string;
+  originCountryCode?: string;
+  originFlag?: string;
   weightKg?: number;
   quantity?: number;
   destinationCity?: string;
   logisticsProvider?: string;
+  rawOcrText?: string;
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+export function normalizePhoneDigits(rawPhone: string): string {
+  let digits = (rawPhone || '').replace(/[^\d]/g, '');
+  if (digits.length === 11 && digits.startsWith('8')) {
+    digits = `7${digits.slice(1)}`;
+  } else if (digits.length === 10 && (digits.startsWith('7') || digits.startsWith('9'))) {
+    digits = `7${digits}`;
+  }
+  return digits;
+}
 
 export function extractPhoneAndCodeFromRecipient(raw: string): {
   cleanName: string;
@@ -26,219 +41,242 @@ export function extractPhoneAndCodeFromRecipient(raw: string): {
     /(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(?:87\d{9}|77\d{9}|1[3-9]\d{9})\b/
   );
   if (phoneMatch) {
-    let digits = phoneMatch[0].replace(/[^\d]/g, '');
-    if (digits.length === 11 && digits.startsWith('8')) {
-      digits = `7${digits.slice(1)}`;
-    }
-    phone = digits;
+    phone = normalizePhoneDigits(phoneMatch[0]);
   }
 
   let clientCode = '';
-  const codeMatch = input.match(/\b([A-Z]{2,6}\d{1,5}(?:-[A-Z0-9]+)?)\b/);
+  const codeMatch = input.match(/\b([A-Z]{2,6}\d{1,5}(?:-[A-Z0-9]+)?)\b/i);
   if (codeMatch) {
-    clientCode = codeMatch[1];
+    clientCode = codeMatch[1].toUpperCase();
   }
 
   const cleanName = input
     .replace(/\((?:[^)]*\d{5,}[^)]*)\)/g, '')
-    .replace(/(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(?:87\d{9}|77\d{9}|1[3-9]\d{9})\b/g, '')
+    .replace(
+      /(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(?:87\d{9}|77\d{9}|1[3-9]\d{9})\b/g,
+      ''
+    )
+    .replace(clientCode ? new RegExp(`\\b${clientCode}\\b`, 'gi') : /$^/, '')
+    .replace(/^[汝库收件人:\s-]+/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
   return {
-    cleanName: cleanName || input,
+    cleanName: cleanName || '',
     phone,
     clientCode,
   };
 }
 
-export async function parseShippingLabelFromImage(
-  imageBase64: string
-): Promise<ParsedShippingLabel | null> {
-  try {
-    const res = await fetch(`${API_BASE}/api/parse-shipping-label`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageBase64 }),
-    });
-
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && json.data) {
-        return json.data;
-      }
-    }
-  } catch (err) {
-    console.warn('Backend label parsing request failed:', err);
-  }
-
-  return null;
-}
-
-export async function parseShippingLabelFromText(
-  labelText: string
-): Promise<ParsedShippingLabel> {
-  try {
-    const res = await fetch(`${API_BASE}/api/parse-shipping-label`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ labelText }),
-    });
-
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && json.data) {
-        return json.data;
-      }
-    }
-  } catch {
-    // fallback below
-  }
-
-  const raw = labelText.trim();
-  let recipientName = 'Получатель посылки';
+/**
+ * Pure client-side regex + heuristic shipping label parser.
+ * Used both on offline Tesseract OCR text and when user pastes label text manually.
+ */
+export function parseShippingLabelTextLocally(
+  labelText: string,
+  fallbackBarcode?: string
+): ParsedShippingLabel {
+  const raw = (labelText || '').trim();
+  let recipientName = '';
   let recipientPhone = '';
   let clientCode = '';
-  let trackingNumber = 'LP' + Date.now().toString().slice(-12);
+  let trackingNumber = fallbackBarcode || '';
   let quantity = 1;
+  let weightKg: number | undefined;
 
-  // Match cargo marker line like "入仓号: 汝BKS1 Marina 87073512073"
-  const warehouseLineMatch = raw.match(/(?:入仓号|入库号|唛头|To|Consignee|收件人|Receiver|Получатель)[：:\s]+([^\r\n]{2,80})/i);
-  if (warehouseLineMatch) {
-    const parsed = extractPhoneAndCodeFromRecipient(warehouseLineMatch[1].replace(/^[汝库]\s*/, ''));
-    recipientName = parsed.cleanName || warehouseLineMatch[1].trim();
-    if (parsed.phone) recipientPhone = parsed.phone;
-    if (parsed.clientCode) clientCode = parsed.clientCode;
+  // 1. Tracking number
+  const compactDigitsText = raw.replace(/(\d)\s+(?=\d)/g, '$1');
+  if (!trackingNumber) {
+    const trackMatch = compactDigitsText.match(
+      /\b(LP\w{10,20}|YT\d{10,18}|JT\d{10,18}|SF\d{10,18}|VR\d{10,18}|[A-Z]{2}\d{9}CN|46\d{12,14}|\d{14,16})\b/i
+    );
+    if (trackMatch) {
+      trackingNumber = trackMatch[1].toUpperCase();
+    }
   }
 
+  // 2. Cargo marker line (e.g. "入仓号: 汝BKS1 Marina 87073512073" / "收件人" / "To:" / "Consignee:")
+  const warehouseLineMatch = raw.match(
+    /(?:入仓号|入库号|唛头|To|Consignee|收件人|收货人|Receiver|Получатель)[：:\s]+([^\r\n]{2,100})/i
+  );
+  if (warehouseLineMatch) {
+    const parsedLine = extractPhoneAndCodeFromRecipient(
+      warehouseLineMatch[1].replace(/^[汝库]\s*/, '')
+    );
+    recipientName = parsedLine.cleanName;
+    if (parsedLine.phone) recipientPhone = parsedLine.phone;
+    if (parsedLine.clientCode) clientCode = parsedLine.clientCode;
+  }
+
+  // 3. Scan full text for phone if still missing
   if (!recipientPhone) {
     const phoneMatch = raw.match(
       /(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/
     );
-    if (phoneMatch) recipientPhone = (phoneMatch[1] || phoneMatch[0]).trim();
+    if (phoneMatch) {
+      recipientPhone = normalizePhoneDigits(phoneMatch[1] || phoneMatch[0]);
+    }
   }
 
-  const qtyMatch = raw.match(/(?:【|总计[：:]|\b)(\d{1,3})\s*(?:件|шт|pcs)/i);
+  // 4. Scan full text for cargo client code if still missing (2-6 letters + 1-4 digits, excluding known track prefixes)
+  if (!clientCode) {
+    const codeCandidates = raw.match(/\b([A-Z]{2,5}\d{1,4})\b/gi) || [];
+    for (const candidate of codeCandidates) {
+      const upper = candidate.toUpperCase();
+      if (!/^(LP|YT|JT|SF|VR|SY|AS|CN|RU|KZ)\d/.test(upper)) {
+        clientCode = upper;
+        break;
+      }
+    }
+  }
+
+  // 5. Fallback recipient name detection near phone or client code line
+  if (!recipientName && (recipientPhone || clientCode)) {
+    const lines = raw.split(/\r?\n/);
+    for (const line of lines) {
+      if (
+        (recipientPhone && line.replace(/[^\d]/g, '').includes(recipientPhone.slice(-7))) ||
+        (clientCode && line.toUpperCase().includes(clientCode))
+      ) {
+        const extracted = extractPhoneAndCodeFromRecipient(line);
+        if (extracted.cleanName && extracted.cleanName.length >= 2) {
+          recipientName = extracted.cleanName;
+          break;
+        }
+      }
+    }
+  }
+
+  // 6. Quantity (e.g. 【3件】, 总计：3件, 3 шт, 3 pcs)
+  const qtyMatch = raw.match(/(?:【|总计[：:\s]*|\b)(\d{1,3})\s*(?:件|шт|pcs|мест)/i);
   if (qtyMatch) {
     quantity = Math.max(1, parseInt(qtyMatch[1], 10) || 1);
   }
 
-  const trackMatch = raw.match(
-    /\b(LP\w{10,20}|YT\d{10,18}|JT\d{10,18}|SF\d{10,18}|VR\d{10,18}|[A-Z]{2}\d{9}CN|\d{14,16})\b/i
-  );
-  if (trackMatch) trackingNumber = trackMatch[1];
+  // 7. Weight
+  const weightMatch = raw.match(/(\d+(?:[.,]\d+)?)\s*(?:kg|кг)\b/i);
+  if (weightMatch) {
+    const w = parseFloat(weightMatch[1].replace(',', '.'));
+    if (!Number.isNaN(w) && w > 0) weightKg = w;
+  }
+
+  const detectedCountry = detectCountryFromBarcodeAndText(trackingNumber || '', raw);
 
   return {
     recipientName,
     recipientPhone,
     clientCode,
-    trackingNumber,
-    goodsDescription: 'Товар из Китая (Карго)',
-    originCountry: 'Китай',
+    trackingNumber: trackingNumber || '',
+    goodsDescription:
+      detectedCountry.code === 'CN' ? 'Карго из Китая' : detectedCountry.code === 'UNKNOWN' ? '' : `Посылка (${detectedCountry.name})`,
+    originCountry: detectedCountry.code === 'UNKNOWN' ? '' : detectedCountry.name,
+    originCountryCode: detectedCountry.code,
+    originFlag: detectedCountry.flag,
+    weightKg,
     quantity,
-    logisticsProvider: 'Yunda / Cainiao / Карго',
+    logisticsProvider: detectedCountry.source,
+    rawOcrText: raw,
   };
 }
 
-export const CHINA_SHIPPING_PRESETS: Array<{
-  title: string;
-  subtitle: string;
-  provider: string;
-  data: ParsedShippingLabel;
-  sampleLabelText: string;
-}> = [
-  {
-    title: '🇨🇳 Yunda Express Карго (BKS1 Marina · 3 шт.)',
-    subtitle: 'Реальный формат Иу-склад: трек 465837303070476, тел. 87073512073',
-    provider: 'Yunda Express (韵达)',
-    sampleLabelText: `韵达快递 YUNDA EXPRESS
-4658 3730 3070 476
-浙江省金华市义乌市荷叶塘工业区268库房
-入仓号: 汝BKS1 Marina 87073512073
-【3件】 总计：3件`,
-    data: {
-      recipientName: 'Marina',
-      recipientPhone: '77073512073',
-      clientCode: 'BKS1',
-      trackingNumber: '465837303070476',
-      goodsDescription: 'Сборное карго (Иу, 3 места)',
-      originCountry: 'Китай',
-      quantity: 3,
-      weightKg: 4.2,
-      destinationCity: 'Алматы / Казахстан',
-      logisticsProvider: 'Yunda Express (韵达)',
-    },
-  },
-  {
-    title: '🇨🇳 Cainiao / AliExpress (Иванов И.И.)',
-    subtitle: 'Посылка: Смартфон + чехол, трек LP005829183719CN',
-    provider: 'Cainiao Global',
-    sampleLabelText: `CAINIAO GLOBAL EXPRESS
-From: Shenzhen, Guangdong, China
-To: IVANOV IVAN PETROVICH
-Phone: +7 (916) 123-45-67
-City: Moscow, Russian Federation
-Tracking: LP005829183719CN
-Content: Smartphone & Protection Case
-Weight: 0.45 kg`,
-    data: {
-      recipientName: 'IVANOV IVAN (Иванов Иван)',
-      recipientPhone: '79161234567',
-      clientCode: 'MSK01',
-      trackingNumber: 'LP005829183719CN',
-      goodsDescription: 'Смартфон и чехол (Шэньчжэнь)',
-      originCountry: 'Китай',
-      quantity: 1,
-      weightKg: 0.45,
-      destinationCity: 'Москва',
-      logisticsProvider: 'Cainiao Logistics',
-    },
-  },
-  {
-    title: '🇨🇳 YunExpress Карго (Петрова Е.С.)',
-    subtitle: 'Посылка: Текстиль / Одежда, трек YT24091827364',
-    provider: 'YunExpress',
-    sampleLabelText: `YUNEXPRESS AIR CARGO
-Consignee: PETROVA ELENA SERGEEVNA
-Tel: +7 (701) 555-44-33
-Waybill: YT24091827364
-Description: Casual Clothes / Cotton Jackets
-Weight: 1.80 kg`,
-    data: {
-      recipientName: 'PETROVA ELENA (Петрова Елена)',
-      recipientPhone: '77015554433',
-      clientCode: 'ALA22',
-      trackingNumber: 'YT24091827364',
-      goodsDescription: 'Одежда и текстиль (Гуанчжоу)',
-      originCountry: 'Китай',
-      quantity: 2,
-      weightKg: 1.8,
-      destinationCity: 'Алматы',
-      logisticsProvider: 'YunExpress',
-    },
-  },
-  {
-    title: '🇨🇳 SF Express Карго (Смирнов А.В.)',
-    subtitle: 'Посылка: Дрон DJI + запчасти, трек SF1482930182',
-    provider: 'SF International',
-    sampleLabelText: `SF INTERNATIONAL CARGO
-收件人 (Consignee): SMIRNOV ALEKSEY
-Phone: +7 (903) 777-88-99
-Tracking No: SF1482930182
-Commodity: DJI Drone Quadcopter Accessories
-Origin: Yiwu, Zhejiang, China
-Weight: 2.35 kg`,
-    data: {
-      recipientName: 'SMIRNOV ALEKSEY (Смирнов Алексей)',
-      recipientPhone: '79037778899',
-      clientCode: 'KZN07',
-      trackingNumber: 'SF1482930182',
-      goodsDescription: 'Квадрокоптер DJI и аксессуары (Иу)',
-      originCountry: 'Китай',
-      quantity: 1,
-      weightKg: 2.35,
-      destinationCity: 'Казань',
-      logisticsProvider: 'SF Express',
-    },
-  },
-];
+/**
+ * Offline browser OCR using Tesseract.js when offline or backend AI is unreachable.
+ */
+async function runOfflineTesseractOcr(
+  imageBase64: string,
+  fallbackBarcode?: string
+): Promise<ParsedShippingLabel | null> {
+  try {
+    const { createWorker } = await import('tesseract.js');
+    // Use eng+rus first (faster, smaller traineddata) and parse Chinese track prefixes + Latin/Cyrillic client lines
+    const worker = await createWorker(['eng', 'rus'], 1, {
+      logger: () => {},
+    });
+    try {
+      const {
+        data: { text },
+      } = await worker.recognize(imageBase64);
+      if (text && text.trim().length > 2) {
+        return parseShippingLabelTextLocally(text, fallbackBarcode);
+      }
+    } finally {
+      await worker.terminate();
+    }
+  } catch (err) {
+    console.warn('Offline Tesseract OCR unavailable:', err);
+  }
+  return null;
+}
+
+export async function parseShippingLabelFromImage(
+  imageBase64: string,
+  fallbackBarcode?: string
+): Promise<ParsedShippingLabel | null> {
+  // 1. Online: Gemini Vision API via backend
+  if (typeof navigator === 'undefined' || navigator.onLine) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7500);
+      const res = await fetch(`${API_BASE}/api/parse-shipping-label`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64, fallbackBarcode }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          const data = json.data as ParsedShippingLabel;
+          const country = detectCountryFromBarcodeAndText(
+            data.trackingNumber || fallbackBarcode || '',
+            `${data.originCountry || ''} ${data.logisticsProvider || ''} ${data.recipientName || ''}`
+          );
+          return {
+            ...data,
+            recipientPhone: data.recipientPhone ? normalizePhoneDigits(data.recipientPhone) : '',
+            originCountry: country.code !== 'UNKNOWN' ? country.name : data.originCountry || '',
+            originCountryCode: country.code,
+            originFlag: country.flag,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('Online Gemini label OCR failed, falling back to offline OCR:', err);
+    }
+  }
+
+  // 2. Offline / API fallback: local Tesseract OCR + regex label parser
+  return runOfflineTesseractOcr(imageBase64, fallbackBarcode);
+}
+
+export async function parseShippingLabelFromText(
+  labelText: string,
+  fallbackBarcode?: string
+): Promise<ParsedShippingLabel> {
+  if (typeof navigator === 'undefined' || navigator.onLine) {
+    try {
+      const res = await fetch(`${API_BASE}/api/parse-shipping-label`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ labelText, fallbackBarcode }),
+      });
+
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          const data = json.data as ParsedShippingLabel;
+          return {
+            ...data,
+            recipientPhone: data.recipientPhone ? normalizePhoneDigits(data.recipientPhone) : '',
+          };
+        }
+      }
+    } catch {
+      // fall through to local parser
+    }
+  }
+
+  return parseShippingLabelTextLocally(labelText, fallbackBarcode);
+}

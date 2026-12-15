@@ -430,19 +430,23 @@ export function normalizeWhatsAppPhone(phoneNumber?: string): string {
   let digits = (phoneNumber || '').replace(/[^\d]/g, '');
   if (digits.length === 11 && digits.startsWith('8')) {
     digits = `7${digits.slice(1)}`;
+  } else if (digits.length === 10 && (digits.startsWith('7') || digits.startsWith('9'))) {
+    digits = `7${digits}`;
   }
   return digits;
 }
 
-export function buildParcelWhatsAppLink(item: InventoryItem): string {
+export function extractParcelPhone(item: Pick<InventoryItem, 'phone' | 'recipient'>): string {
   const rawPhone =
     item.phone ||
     (item.recipient || '').match(
-      /(\+?7|8)?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(87\d{9}|77\d{9}|1[3-9]\d{9})\b/
+      /(?:\+?7|8|\+?86|\+?996|\+?375|\+?998)[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}|\b(?:87\d{9}|77\d{9}|1[3-9]\d{9})\b/
     )?.[0] ||
     '';
-  const cleanPhone = normalizeWhatsAppPhone(rawPhone);
+  return normalizeWhatsAppPhone(rawPhone);
+}
 
+export function buildParcelWhatsAppText(item: InventoryItem): string {
   const statusText =
     item.status === 'inbound'
       ? 'Приход (поступила на склад)'
@@ -453,6 +457,8 @@ export function buildParcelWhatsAppLink(item: InventoryItem): string {
       : 'Отдал клиенту (выдано)';
 
   const cleanName = (item.recipient || 'Клиент').replace(/\s*\(.*?\)\s*/g, '').trim();
+  const countryPart = `${item.flag || '🌐'} ${item.country || 'Импорт'}`;
+  const codePart = item.clientCode ? ` (код: ${item.clientCode})` : '';
   const debtPart =
     item.price && item.paymentStatus !== 'paid'
       ? ` К оплате: ${Math.max(0, item.price - (item.paidAmount || 0)).toLocaleString('ru-RU')} ${item.currency}.`
@@ -460,7 +466,12 @@ export function buildParcelWhatsAppLink(item: InventoryItem): string {
       ? ' Оплачено.'
       : '';
 
-  const text = `Здравствуйте, ${cleanName || 'Клиент'}! Ваша посылка (трек: ${item.barcode}, кол-во: ${item.quantity} шт.) поступила на склад. Статус: ${statusText}.${debtPart}`;
+  return `Здравствуйте, ${cleanName || 'Клиент'}!${codePart} Ваша посылка (${countryPart}, трек: ${item.barcode}, кол-во: ${item.quantity} шт.) поступила на склад. Статус: ${statusText}.${debtPart}`;
+}
+
+export function buildParcelWhatsAppLink(item: InventoryItem): string {
+  const cleanPhone = extractParcelPhone(item);
+  const text = buildParcelWhatsAppText(item);
   return cleanPhone
     ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
     : `https://wa.me/?text=${encodeURIComponent(text)}`;
@@ -470,14 +481,21 @@ export function buildWhatsAppUrls(
   items: InventoryItem[],
   phoneNumber?: string
 ): { webUrl: string; appUrl: string; cleanPhone: string } {
-  const text = buildWhatsAppReportText(items);
-  const cleanPhone = normalizeWhatsAppPhone(phoneNumber);
+  const text =
+    items.length === 1
+      ? buildParcelWhatsAppText(items[0])
+      : buildWhatsAppReportText(items);
+  const fallbackPhone =
+    items.length === 1 ? extractParcelPhone(items[0]) : '';
+  const cleanPhone = normalizeWhatsAppPhone(phoneNumber) || fallbackPhone;
   const params = new URLSearchParams();
   if (cleanPhone) params.set('phone', cleanPhone);
   params.set('text', text);
 
   return {
-    webUrl: `https://api.whatsapp.com/send?${params.toString()}`,
+    webUrl: cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`,
     appUrl: `whatsapp://send?${params.toString()}`,
     cleanPhone,
   };

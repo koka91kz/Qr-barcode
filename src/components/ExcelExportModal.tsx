@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   FileSpreadsheet,
@@ -21,6 +21,8 @@ import {
   canShareFilesInBrowser,
   buildWhatsAppUrls,
   buildWhatsAppReportText,
+  buildParcelWhatsAppText,
+  extractParcelPhone,
   SaveLocationResult
 } from '../utils/excelService';
 
@@ -44,6 +46,20 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
   const [shareMessage, setShareMessage] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const uniquePhones = Array.from(
+      new Set(items.map((i) => extractParcelPhone(i)).filter(Boolean))
+    );
+    if (uniquePhones.length === 1) {
+      setWhatsappPhone(uniquePhones[0]);
+    } else if (items.length === 1) {
+      setWhatsappPhone(extractParcelPhone(items[0]));
+    } else {
+      setWhatsappPhone('');
+    }
+  }, [isOpen, items]);
 
   if (!isOpen) return null;
 
@@ -107,7 +123,8 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
   };
 
   const handleCopyReport = () => {
-    const text = buildWhatsAppReportText(items);
+    const text =
+      items.length === 1 ? buildParcelWhatsAppText(items[0]) : buildWhatsAppReportText(items);
     navigator.clipboard.writeText(text);
     setCopiedText(true);
     setTimeout(() => setCopiedText(false), 2000);
@@ -155,7 +172,7 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
               type="tel"
               value={whatsappPhone}
               onChange={(e) => setWhatsappPhone(e.target.value)}
-              placeholder="87073512073 или +7 707 351 20 73"
+              placeholder="+7 7XX XXX XX XX или 87..."
               className="w-full min-h-[44px] bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-200 font-mono focus:outline-none focus:border-[#25D366]"
             />
           </div>
