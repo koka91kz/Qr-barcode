@@ -51,6 +51,10 @@ import {
   exportInventoryToCsvBom,
   normalizeWhatsAppPhone,
 } from '../utils/excelService';
+import {
+  lookupClientByBarcodeOrOcr,
+  rememberParcelClientMemory,
+} from '../utils/clientMemoryService';
 
 interface CargoScannerProps {
   items: InventoryItem[];
@@ -128,6 +132,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [capturedSnapshotUrl, setCapturedSnapshotUrl] = useState<string | null>(null);
   const [rawOcrPreview, setRawOcrPreview] = useState<string>('');
+  const [memoryMatchHint, setMemoryMatchHint] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -193,9 +198,28 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       setRawOcrPreview((parsed.rawOcrText || '').trim());
 
       const cleanExtracted = extractPhoneAndCodeFromRecipient(parsed.recipientName || '');
-      const finalPhone = normalizeWhatsAppPhone(parsed.recipientPhone || cleanExtracted.phone);
-      const finalCode = (parsed.clientCode || cleanExtracted.clientCode || '').toUpperCase();
-      const finalName = cleanExtracted.cleanName || parsed.recipientName || '';
+      let finalPhone = normalizeWhatsAppPhone(parsed.recipientPhone || cleanExtracted.phone);
+      let finalCode = (parsed.clientCode || cleanExtracted.clientCode || '').toUpperCase();
+      let finalName = cleanExtracted.cleanName || parsed.recipientName || '';
+
+      const memoryMatch = lookupClientByBarcodeOrOcr(
+        {
+          barcode: targetCode,
+          clientCode: finalCode,
+          phone: finalPhone,
+          recipient: finalName,
+        },
+        items
+      );
+
+      if (memoryMatch) {
+        if (!finalName && memoryMatch.recipient) finalName = memoryMatch.recipient;
+        if (!finalPhone && memoryMatch.phone) finalPhone = memoryMatch.phone;
+        if (!finalCode && memoryMatch.clientCode) finalCode = memoryMatch.clientCode;
+        setMemoryMatchHint(memoryMatch.matchReason || 'Найдено в базе клиентов');
+      } else {
+        setMemoryMatchHint(null);
+      }
 
       setRecipient(finalName);
       setPhone(finalPhone);
@@ -215,8 +239,15 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
       setQuantity(parsed.quantity && parsed.quantity > 0 ? parsed.quantity : 1);
 
-      if (parsed.weightKg && parsed.weightKg > 0) {
-        applyWeightWithTariff(String(parsed.weightKg));
+      const resolvedWeight =
+        parsed.weightKg && parsed.weightKg > 0
+          ? parsed.weightKg
+          : memoryMatch?.weightKg && memoryMatch.weightKg > 0
+          ? memoryMatch.weightKg
+          : undefined;
+
+      if (resolvedWeight) {
+        applyWeightWithTariff(String(resolvedWeight));
       } else {
         setWeightKg('');
         setPrice('');
@@ -230,7 +261,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       setPaymentStatus('unpaid');
       setCurrency(tariffSettings.defaultCurrency);
     },
-    [applyWeightWithTariff, tariffSettings.defaultCurrency]
+    [applyWeightWithTariff, items, tariffSettings.defaultCurrency]
   );
 
   // Trigger when a barcode or QR code is detected
@@ -249,23 +280,35 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
       playScanBeep();
       const country = detectCountryFromBarcode(trimmed);
+      const barcodeMemory = lookupClientByBarcodeOrOcr({ barcode: trimmed }, items);
 
       // Stream batch mode
       if (isBatchMode) {
+        const autoWeight = barcodeMemory?.weightKg;
+        const autoPrice =
+          autoWeight && tariffSettings.autoCalculateCost
+            ? calculateTariffCost(autoWeight, tariffSettings)
+            : undefined;
         const autoItem: InventoryItem = {
           id: `cargo_batch_${now}`,
           barcode: trimmed,
           name:
-            country.code === 'CN'
+            barcodeMemory?.name ||
+            (country.code === 'CN'
               ? 'Карго из Китая'
               : country.code === 'UNKNOWN'
               ? 'Посылка (Импорт)'
-              : `Посылка (${country.name})`,
+              : `Посылка (${country.name})`),
           country: country.name,
           countryCode: country.code,
           flag: country.flag,
           status: 'inbound',
           quantity: 1,
+          weightKg: autoWeight,
+          price: autoPrice,
+          recipient: barcodeMemory?.recipient || '',
+          phone: barcodeMemory?.phone || undefined,
+          clientCode: barcodeMemory?.clientCode || undefined,
           currency: tariffSettings.defaultCurrency,
           paymentStatus: 'unpaid',
           inboundDate: new Date().toISOString(),
@@ -284,7 +327,9 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
 
         onItemRegistered(autoItem);
         setBatchCount((prev) => prev + 1);
-        setLastSavedMessage(`+1 ${country.flag} ${trimmed} добавлен в реестр!`);
+        setLastSavedMessage(
+          `+1 ${country.flag} ${trimmed}${barcodeMemory?.recipient ? ` (${barcodeMemory.recipient})` : ''} добавлен в реестр!`
+        );
         setTimeout(() => setLastSavedMessage(null), 2500);
         return;
       }
@@ -309,26 +354,32 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
         }
       }
 
-      // Open editable review card with detected barcode & country
+      // Open editable review card with detected barcode, country & any barcode-matched client/weight
       setDetectedCode(trimmed);
       setDetectedFormat(format);
       setDetectedCountry(country);
       setRawOcrPreview('');
-      setRecipient('');
-      setPhone('');
-      setClientCode('');
+      setRecipient(barcodeMemory?.recipient || '');
+      setPhone(barcodeMemory?.phone || '');
+      setClientCode(barcodeMemory?.clientCode || '');
+      setMemoryMatchHint(barcodeMemory?.matchReason || null);
       setQuantity(1);
-      setWeightKg('');
-      setPrice('');
+      if (barcodeMemory?.weightKg && barcodeMemory.weightKg > 0) {
+        applyWeightWithTariff(String(barcodeMemory.weightKg));
+      } else {
+        setWeightKg('');
+        setPrice('');
+      }
       setNotes('');
       setProductName(
-        country.code === 'CN'
-          ? 'Карго из Китая'
-          : country.code === 'US'
-          ? 'Товар из США'
-          : country.code === 'RU'
-          ? 'Посылка из России'
-          : 'Посылка'
+        barcodeMemory?.name ||
+          (country.code === 'CN'
+            ? 'Карго из Китая'
+            : country.code === 'US'
+            ? 'Товар из США'
+            : country.code === 'RU'
+            ? 'Посылка из России'
+            : 'Посылка')
       );
       setStatus('inbound');
       setPaymentStatus('unpaid');
@@ -336,10 +387,12 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     },
     [
       applyParsedLabel,
+      applyWeightWithTariff,
       autoLabelOcrOnScan,
       isBatchMode,
+      items,
       onItemRegistered,
-      tariffSettings.defaultCurrency,
+      tariffSettings,
     ]
   );
 
@@ -615,6 +668,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
       ],
     };
 
+    rememberParcelClientMemory(newItem);
     onItemRegistered(newItem);
 
     const waLink = buildParcelWhatsAppLink(newItem);
@@ -631,6 +685,7 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
     setDetectedCode(null);
     setCapturedSnapshotUrl(null);
     setRawOcrPreview('');
+    setMemoryMatchHint(null);
     setProductName('');
     setRecipient('');
     setPhone('');
@@ -1190,6 +1245,13 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
               </div>
             </div>
 
+            {memoryMatchHint && (
+              <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span>Автозаполнение из памяти клиентов: <strong>{memoryMatchHint}</strong></span>
+              </div>
+            )}
+
             {/* Recipient, Phone & Cargo Code */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="p-3 bg-purple-950/25 border border-purple-500/40 rounded-xl space-y-1.5">
@@ -1200,7 +1262,17 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 <input
                   type="text"
                   value={recipient}
-                  onChange={(e) => setRecipient(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setRecipient(val);
+                    if (!phone || !clientCode) {
+                      const m = lookupClientByBarcodeOrOcr({ recipient: val }, items);
+                      if (m) {
+                        if (!phone && m.phone) setPhone(m.phone);
+                        if (!clientCode && m.clientCode) setClientCode(m.clientCode);
+                      }
+                    }
+                  }}
                   placeholder="Имя клиента"
                   className="w-full min-h-[44px] bg-slate-950 border border-purple-500/50 rounded-xl px-3 py-2 text-base sm:text-xs text-white font-medium focus:outline-none focus:border-purple-400"
                 />
@@ -1214,7 +1286,15 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 <input
                   type="tel"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPhone(val);
+                    const m = lookupClientByBarcodeOrOcr({ phone: val }, items);
+                    if (m) {
+                      if (!recipient && m.recipient) setRecipient(m.recipient);
+                      if (!clientCode && m.clientCode) setClientCode(m.clientCode);
+                    }
+                  }}
                   placeholder="+7 / 87..."
                   className="w-full min-h-[44px] bg-slate-950 border border-[#25D366]/40 rounded-xl px-3 py-2 text-base sm:text-xs text-white font-mono focus:outline-none focus:border-[#25D366]"
                 />
@@ -1228,8 +1308,17 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                 <input
                   type="text"
                   value={clientCode}
-                  onChange={(e) => setClientCode(e.target.value.toUpperCase())}
-                  placeholder="Код на этикетке"
+                  onChange={(e) => {
+                    const val = e.target.value.toUpperCase();
+                    setClientCode(val);
+                    const m = lookupClientByBarcodeOrOcr({ clientCode: val }, items);
+                    if (m) {
+                      if (!recipient && m.recipient) setRecipient(m.recipient);
+                      if (!phone && m.phone) setPhone(m.phone);
+                      setMemoryMatchHint(m.matchReason || null);
+                    }
+                  }}
+                  placeholder="Код (напр. BKS1)"
                   className="w-full min-h-[44px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-base sm:text-xs text-emerald-300 font-mono uppercase focus:outline-none focus:border-emerald-400"
                 />
               </div>
@@ -1275,6 +1364,22 @@ export const CargoScanner: React.FC<CargoScannerProps> = ({
                   placeholder="0.5"
                   className="w-full min-h-[44px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
                 />
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {['0.5', '1', '1.5', '2', '3', '5'].map((wVal) => (
+                    <button
+                      key={wVal}
+                      type="button"
+                      onClick={() => applyWeightWithTariff(wVal)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-mono border cursor-pointer ${
+                        weightKg === wVal
+                          ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 font-bold'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {wVal}кг
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="block text-slate-400 mb-1">

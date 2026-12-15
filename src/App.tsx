@@ -27,6 +27,7 @@ import {
   saveTariffSettings,
   isLegacyDemoRecord,
 } from './utils/inventoryStorage';
+import { syncClientMemoryFromItems } from './utils/clientMemoryService';
 import {
   WarehouseInfo,
   ensureUserWarehouse,
@@ -91,9 +92,10 @@ export default function App() {
   const [cloudCount, setCloudCount] = useState(0);
   const hasLoadedNonEmptyCloudRef = useRef(false);
 
-  // Persist locally on every change
+  // Persist locally & update barcode/client memory on every change
   useEffect(() => {
     saveInventory(items);
+    syncClientMemoryFromItems(items);
   }, [items]);
 
   useEffect(() => {

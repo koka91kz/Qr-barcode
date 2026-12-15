@@ -315,7 +315,7 @@ export function detectCountryFromBarcodeAndText(
 
   const hasChineseText =
     /[\u4e00-\u9fff]/.test(text) ||
-    /\b(yunda|zto|sto|yto|cainiao|yunexpress|sf\s*express|j&t|china|yiwu|guangzhou|shenzhen|zhejiang|guangdong)\b/i.test(
+    /\b(yunda|yundaex|zto|sto|yto|cainiao|yunexpress|sf\s*express|j&t|china|yiwu|jinhua|guangzhou|shenzhen|zhejiang|guangdong)\b/i.test(
       text
     );
 
