@@ -1,4 +1,4 @@
-name: Build Mobile APK, IPA & Deploy PWA
+name: Build Android APK & Deploy PWA
 
 on:
   push:
@@ -131,111 +131,18 @@ jobs:
           name: CargoSklad-Android-APK
           path: out/CargoSklad-Android.apk
 
-  build-ios:
-    name: Build iOS IPA (Unsigned)
-    runs-on: macos-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
-
-      - name: Build web bundle for mobile
-        env:
-          VITE_API_BASE_URL: https://ais-pre-tkxumpvazexiytkm4l4mhc-961001842968.asia-east1.run.app
-        run: npm run build
-
-      - name: Setup Capacitor iOS
-        run: |
-          npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/core@^7 @capacitor/cli@^7 @capacitor/ios@^7
-          npx cap add ios
-          npx cap sync ios
-          if [ -f "ios/App/Podfile" ] && [ ! -d "ios/App/App.xcworkspace" ]; then
-            (cd ios/App && pod install)
-          fi
-
-      - name: Configure iOS Camera & Photo Permissions in Info.plist
-        run: |
-          PLIST="ios/App/App/Info.plist"
-          /usr/libexec/PlistBuddy -c "Delete :NSCameraUsageDescription" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Доступ к камере нужен для сканирования штрих-кодов, QR-кодов и фото накладных посылок'" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Delete :NSPhotoLibraryUsageDescription" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Доступ к фото нужен для загрузки снимков этикеток посылок'" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Delete :NSPhotoLibraryAddUsageDescription" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryAddUsageDescription string 'Доступ нужен для сохранения QR-кодов и отчётов'" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Delete :LSApplicationQueriesSchemes" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes array" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:0 string 'whatsapp'" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes:1 string 'whatsapp-smb'" "$PLIST"
-
-      - name: Build unsigned iOS app
-        run: |
-          xcodebuild -version
-          if [ -d "ios/App/App.xcworkspace" ]; then
-            CONTAINER_ARGS="-workspace ios/App/App.xcworkspace"
-          else
-            CONTAINER_ARGS="-project ios/App/App.xcodeproj"
-          fi
-          xcodebuild $CONTAINER_ARGS \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_STYLE=Manual \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            DEVELOPMENT_TEAM="" \
-            -derivedDataPath build/DerivedData \
-            build
-
-      - name: Package unsigned IPA
-        run: |
-          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: .app bundle not found in build/DerivedData/Build/Products/Release-iphoneos"
-            find build -maxdepth 5
-            exit 1
-          fi
-          mkdir -p ipa_build/Payload out
-          cp -R "$APP_PATH" ipa_build/Payload/
-          (cd ipa_build && zip -qr ../out/CargoSklad-iOS-unsigned.ipa Payload)
-
-      - name: Upload iOS IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: CargoSklad-iOS-IPA
-          path: out/CargoSklad-iOS-unsigned.ipa
-
   release:
     name: Publish GitHub Release
-    needs: [build-android, build-ios]
-    if: always() && (needs.build-android.result == 'success' || needs.build-ios.result == 'success')
+    needs: [build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Prepare artifacts directory
         run: mkdir -p artifacts
 
       - name: Download Android APK
-        if: needs.build-android.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: CargoSklad-Android-APK
-          path: artifacts
-
-      - name: Download iOS IPA
-        if: needs.build-ios.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: CargoSklad-iOS-IPA
           path: artifacts
 
       - name: Create or update GitHub Release
@@ -247,7 +154,7 @@ jobs:
             Автоматическая сборка установочных пакетов приложения **КаргоСклад** для смартфонов:
 
             - **Android (`CargoSklad-Android.apk`)** — откройте на Android и разрешите установку из неизвестных источников.
-            - **iPhone / iOS 16–18+ (`CargoSklad-iOS-unsigned.ipa`)** — неподписанный IPA-пакет для установки через **AltStore**, **Sideloadly**, **SideStore** или переподписи сертификатом Apple Developer.
+            - **iPhone / iOS 16–18+ (`CargoSklad-iOS-unsigned.ipa`)** — неподписанный IPA-пакет для установки через **AltStore**, **Sideloadly**, **SideStore** или переподписи сертификатом Apple Developer (собирается отдельным процессом при наличии свободного Mac-сервера).
             - **PWA (iPhone Safari без компьютера)** — перейдите на сайт GitHub Pages в Safari и нажмите «Поделиться» → «На экран „Домой“».
           draft: false
           prerelease: false
